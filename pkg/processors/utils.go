@@ -6,6 +6,7 @@
 package processors
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -22,6 +23,15 @@ import (
 	"github.com/voedger/voedger/pkg/state"
 	"github.com/voedger/voedger/pkg/sys"
 )
+
+// CompactRequestBody compacts valid JSON for logging and preserves other request bodies as received.
+func CompactRequestBody(body []byte) string {
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, body); err != nil {
+		return string(body)
+	}
+	return buf.String()
+}
 
 func RetryAfterSecondsOnLimitExceeded(appDef appdef.IAppDef, limit appdef.QName) int {
 	rate := appdef.Limit(appDef.Type, limit).Rate()

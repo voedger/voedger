@@ -91,7 +91,7 @@ func implServiceFactory(serviceChannel iprocbus.ServiceChannel,
 					statusCode := http.StatusOK
 					if err != nil {
 						statusCode = err.(coreutils.SysError).HTTPStatus // nolint error-lint
-						logger.ErrorCtx(qwork.msg.RequestCtx(), "qp.error", err)
+						logger.ErrorCtx(msg.RequestCtx(), "qp.error", err, ", params: ", msg.RawParams())
 					}
 					if qwork.apiPathHandler.isArrayResult {
 						if qwork.responseWriterGetter == nil || qwork.responseWriterGetter() == nil {
@@ -104,7 +104,7 @@ func implServiceFactory(serviceChannel iprocbus.ServiceChannel,
 					} else if err != nil {
 						respondErr := qwork.msg.Responder().Respond(bus.ResponseMeta{ContentType: httpu.ContentType_ApplicationJSON, StatusCode: statusCode}, err)
 						if respondErr != nil {
-							logger.ErrorCtx(qwork.msg.RequestCtx(), "qp.error", "failed to send error: ", respondErr.Error())
+							logger.ErrorCtx(msg.RequestCtx(), "qp.error", "failed to send error: ", respondErr, ", params: ", msg.RawParams())
 						}
 					}
 				}()
