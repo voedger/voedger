@@ -467,6 +467,7 @@ func TestDescendingSyncedRecordIDsDoNotBreakSequences(t *testing.T) {
 				require.NoError(err)
 
 				require.Equal([]istructs.RecordID{200002, 200003, 200001}, ordinaryIDs)
+				waitForActualizerFlush(t, appStructs, partitionID)
 			}
 			require.NoError(vit.RestartVVM(it.WithAfterStop(func(storage it.RestartStorage) {
 				// force full plog read out on the next run
