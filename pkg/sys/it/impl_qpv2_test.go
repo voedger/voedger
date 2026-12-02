@@ -19,6 +19,7 @@ import (
 	"github.com/voedger/voedger/pkg/appdef/acl"
 	"github.com/voedger/voedger/pkg/coreutils"
 	"github.com/voedger/voedger/pkg/goutils/httpu"
+	"github.com/voedger/voedger/pkg/goutils/logger"
 	"github.com/voedger/voedger/pkg/iauthnzimpl"
 	"github.com/voedger/voedger/pkg/in10n"
 	"github.com/voedger/voedger/pkg/istructs"
@@ -261,6 +262,13 @@ func TestQueryProcessor2_Queries(t *testing.T) {
 				{"Day":4,"Month":3,"StringValue":"2023-03-04","Year":2023},
 				{"Day":5,"Month":3,"StringValue":"2023-03-05","Year":2023}
 			]}`, resp.Body)
+	})
+	t.Run("invalid limit logs the received query parameters", func(t *testing.T) {
+		logs := logger.StartCapture(t, logger.LogLevelError)
+		resp := vit.GET(fmt.Sprintf("api/v2/apps/test1/app1/workspaces/%d/queries/app1pkg.QryDailyIdx?limit=bad&keys=Year", ws.WSID),
+			httpu.WithAuthorizeBy(ws.Owner.Token), httpu.Expect400())
+		require.JSONEq(`{"results":[],"error":{"status":400,"message":"invalid 'limit' parameter"}}`, resp.Body)
+		logs.HasLine("level=ERROR", "stage=qp.error", "invalid 'limit' parameter", "params: map[keys:Year limit:bad]")
 	})
 	t.Run("QryDailyIdx with arg and filter", func(t *testing.T) {
 		resp := vit.GET(fmt.Sprintf(`api/v2/apps/test1/app1/workspaces/%d/queries/app1pkg.QryDailyIdx?args={"Year":2023}&where={"Month":{"$in":[2,4]},"Day":{"$in":[3,5]}}`, ws.WSID), httpu.WithAuthorizeBy(ws.Owner.Token))

@@ -7,9 +7,11 @@ package queryprocessor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -435,6 +437,58 @@ func TestBasicUsage_ServiceFactory(t *testing.T) {
 	require.Contains(metricNames, Metric_ExecOrderSeconds)
 	require.Contains(metricNames, Metric_ExecCountSeconds)
 	require.Contains(metricNames, Metric_ExecSendSeconds)
+}
+
+func TestQueryErrorsLogRequestBody(t *testing.T) {
+	require := require.New(t)
+	failingQuery := appdef.NewQName(pkgBo, "FailQuery")
+	appParts, cleanup, appTokens, resources := deployTestAppWithSecretToken(require,
+		func(_ appdef.IAppDefBuilder, ws appdef.IWorkspaceBuilder) { ws.AddQuery(failingQuery) },
+		func(cfg *istructsmem.AppConfigType) {
+			cfg.Resources.Add(istructsmem.NewQueryFunction(failingQuery,
+				func(context.Context, istructs.ExecQueryArgs, istructs.ExecQueryCallback) error {
+					return errors.New("query execution failed")
+				}))
+		})
+	t.Cleanup(cleanup)
+	channel := make(iprocbus.ServiceChannel)
+	authn := iauthnzimpl.NewDefaultAuthenticator(iauthnzimpl.TestSubjectRolesGetter, iauthnzimpl.TestIsDeviceAllowedFuncs)
+	service := ProvideServiceFactory()(channel, appParts, 3, imetrics.Provide(), "vvm", authn, itokensjwt.TestTokensJWT(),
+		nil, resources, isecretsimpl.TestSecretReader, state.StateOpts{}, nil)
+	var wg sync.WaitGroup
+	wg.Go(func() { service.Run(t.Context()) })
+	t.Cleanup(wg.Wait)
+
+	token := getSystemToken(appTokens)
+	sender := bus.NewIRequestSender(testingu.MockTime, func(ctx context.Context, req bus.Request, responder bus.IResponder) {
+		channel <- NewQueryMessage(ctx, req.AppQName, partID, wsID, responder, req.Body, failingQuery, "", token)
+	})
+	const malformed = "{\n  \"args\": "
+	const missingApp = "application test1/app2 not found: not found"
+	for _, tc := range []struct {
+		name       string
+		app        appdef.AppQName
+		body       string
+		loggedBody string
+		status     int
+		message    string
+	}{
+		{"malformed body is preserved", appName, malformed, malformed, http.StatusBadRequest, "failed to unmarshal request body: unexpected EOF"},
+		{"execution error includes compact JSON", appName, "{\n  \"args\": {}\n}", `{"args":{}}`, http.StatusInternalServerError, "query execution failed"},
+		{"early error with no body", istructs.AppQName_test1_app2, "", "", http.StatusServiceUnavailable, missingApp},
+		{"early error with an empty object", istructs.AppQName_test1_app2, "{}", "{}", http.StatusServiceUnavailable, missingApp},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := logger.StartCapture(t, logger.LogLevelError)
+			rows, meta, respErr, err := sender.SendRequest(t.Context(), bus.Request{AppQName: tc.app, Body: []byte(tc.body)})
+			require.NoError(err)
+			for range rows {
+			}
+			require.Equal(tc.status, meta.StatusCode)
+			require.EqualError(*respErr, tc.message)
+			logs.HasLine("level=ERROR", "stage=qp.error", "msg="+strconv.Quote(tc.message+", body: "+tc.loggedBody))
+		})
+	}
 }
 
 func TestRawMode(t *testing.T) {
