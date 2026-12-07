@@ -207,7 +207,7 @@ func buildWorkspaceNode(parentNode *CompatibilityTreeNode, ws appdef.IWorkspace)
 	node.Props = append(node.Props,
 		buildTypesNode(node, ws.Types(), true),
 		buildDescriptorNode(node, ws.Descriptor()),
-		buildAbstractNode(node, ws.(appdef.IWithAbstract)),
+		buildAbstractNode(node, ws),
 		// TODO: add buildInheritsNode with ancestors in Props
 	)
 	return node
