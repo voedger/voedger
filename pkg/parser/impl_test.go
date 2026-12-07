@@ -108,9 +108,9 @@ func Test_BasicUsage(t *testing.T) {
 	require.Equal(appdef.Occurs(0), container.MinOccurs())
 	require.Equal(appdef.Occurs(maxNestedTableContainerOccurrences), container.MaxOccurs())
 	require.Equal(appdef.TypeKind_CRecord, container.Type().Kind())
-	require.Equal(2+5 /* +5 system fields*/, container.Type().(appdef.IWithFields).FieldCount())
-	require.Equal(appdef.DataKind_int32, container.Type().(appdef.IWithFields).Field("TableNo").DataKind())
-	require.Equal(appdef.DataKind_int32, container.Type().(appdef.IWithFields).Field("Chairs").DataKind())
+	require.Equal(2+5 /* +5 system fields*/, container.Type().FieldCount())
+	require.Equal(appdef.DataKind_int32, container.Type().Field("TableNo").DataKind())
+	require.Equal(appdef.DataKind_int32, container.Type().Field("Chairs").DataKind())
 
 	// constraint
 	uniques := cdoc.Uniques()

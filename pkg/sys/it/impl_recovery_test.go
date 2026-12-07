@@ -2174,9 +2174,7 @@ func setWorkspaceCheckpoint(t *testing.T, checkpointStorage checkpoints.IRecover
 		offset = istructs.NullOffset
 	case checkpointValidButOutdated:
 		offset = testOffsetFirstIDBearing
-	case checkpointValid, checkpointMixedTail:
-		offset = testOffsetWLogIDBearing
-	case checkpointAtWLogTail:
+	case checkpointValid, checkpointMixedTail, checkpointAtWLogTail:
 		offset = testOffsetWLogIDBearing
 	default:
 		offset = checkpointTestCaseToOffset(kind)

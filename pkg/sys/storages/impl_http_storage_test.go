@@ -41,7 +41,7 @@ func TestHTTPStorage_BasicUsage(t *testing.T) {
 	k.PutString(sys.Storage_HTTP_Field_Header, "My-Header: my-value")
 	k.PutString(sys.Storage_HTTP_Field_Header, "Content-type: application/json")
 	k.PutBytes(sys.Storage_HTTP_Field_Body, []byte(`{"hello":"api"}`))
-	require.Equal(fmt.Sprintf(`%s %s {"hello":"api"}`, http.MethodPost, ts.URL), k.(fmt.Stringer).String())
+	require.Equal(fmt.Sprintf(`%s %s {"hello":"api"}`, http.MethodPost, ts.URL), k.String())
 	var v istructs.IStateValue
 	err := storage.(state.IWithRead).Read(k, func(_ istructs.IKey, value istructs.IStateValue) (err error) {
 		v = value
