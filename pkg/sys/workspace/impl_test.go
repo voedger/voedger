@@ -71,11 +71,12 @@ func TestWorkspaceCreationErrors(t *testing.T) {
 					if stage == "CreateWorkspaceID" {
 						row.Name = authnz.QNameCDocChildWorkspace
 						invoke = func() error {
-							return ApplyInvokeCreateWorkspaceID(fed, istructs.AppQName_test1_app1, tokens, "child", row.AsQName(authnz.Field_WSKind), 200, "test1/app1", "", "", row, 100)
+							return ApplyInvokeCreateWorkspaceID(t.Context(), fed, istructs.AppQName_test1_app1, tokens, "child", row.AsQName(authnz.Field_WSKind), 200, "test1/app1", "", "", row, 100)
 						}
 					} else {
 						state := &coreutils.MockState{}
 						state.On("App").Return(istructs.AppQName_test1_app1)
+						state.On("RequestContext").Return(t.Context())
 						event := &coreutils.MockPLogEvent{}
 						event.On("CUDs", mock.Anything).Run(func(args mock.Arguments) { args.Get(0).(func(istructs.ICUDRow) bool)(row) })
 						projector := invokeCreateWorkspaceProjector(fed, tokens)

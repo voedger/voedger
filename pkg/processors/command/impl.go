@@ -33,6 +33,7 @@ import (
 	"github.com/voedger/voedger/pkg/istructsmem"
 	"github.com/voedger/voedger/pkg/pipeline"
 	"github.com/voedger/voedger/pkg/processors"
+	"github.com/voedger/voedger/pkg/registry"
 	"github.com/voedger/voedger/pkg/sys/authnz"
 	"github.com/voedger/voedger/pkg/sys/blobber"
 	"github.com/voedger/voedger/pkg/sys/builtin"
@@ -661,6 +662,20 @@ func (cmdProc *cmdProc) putPLog(_ context.Context, cmd *cmdWorkpiece) (err error
 }
 
 func logEventAndCUDs(_ context.Context, cmd *cmdWorkpiece) (err error) {
+	switch cmd.cmdQName {
+	case registry.QNameCommandCreateLogin, registry.QNameCommandCreateEmailLogin, authnz.QNameCommandInitChildWorkspace:
+		// These commands insert the owner record with raw ID 1. Its permanent ID is available after PutPlog.
+		attrs := map[string]any{
+			"owner_app":  cmd.appStructs.AppQName().String(),
+			"owner_wsid": cmd.pLogEvent.Workspace(),
+			"owner_id":   cmd.idGeneratorReporter.generatedIDs[1],
+			"command":    cmd.cmdQName.String(),
+		}
+		if cmd.cmdQName == authnz.QNameCommandInitChildWorkspace {
+			attrs["ws_kind"] = cmd.pLogEvent.ArgumentObject().AsQName(authnz.Field_WSKind).String()
+		}
+		logger.InfoCtx(logger.WithContextAttrs(cmd.cmdMes.RequestCtx(), attrs), "workspace.create.begin")
+	}
 	oldRecs := make(map[istructs.RecordID]istructs.IRecord, len(cmd.parsedCUDs))
 	for _, pc := range cmd.parsedCUDs {
 		if pc.existingRecord != nil {
