@@ -434,7 +434,7 @@ func initializeWorkspaceProjector(time timeu.ITime, federation federation.IFeder
 
 			if wsError == nil && wsPostInitFunc != nil {
 				// nolint G115
-				wsError = wsPostInitFunc(targetAppQName, wsDescr.AsQName(authnz.Field_WSKind), istructs.WSID(newWSID), federation, systemPrincipalToken_TargetApp)
+				wsError = wsPostInitFunc(s.RequestContext(), targetAppQName, wsDescr.AsQName(authnz.Field_WSKind), istructs.WSID(newWSID), federation, systemPrincipalToken_TargetApp)
 			}
 
 			// nolint G115
