@@ -46,7 +46,7 @@ func invokeCreateWorkspaceIDProjector(federation federation.IFederationWithRetry
 			wsidToCallCreateWSIDAt := coreutils.GetPseudoWSID(istructs.NullWSID, wsName, targetClusterID)
 			templateName := ""
 			templateParams := ""
-			if err := workspace.ApplyInvokeCreateWorkspaceID(federation, s.App(), tokensAPI, wsName, wsKind, wsidToCallCreateWSIDAt,
+			if err := workspace.ApplyInvokeCreateWorkspaceID(s.RequestContext(), federation, s.App(), tokensAPI, wsName, wsKind, wsidToCallCreateWSIDAt,
 				targetApp, templateName, templateParams, rec, ownerWSID); err != nil {
 				return err
 			}
