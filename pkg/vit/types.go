@@ -87,13 +87,15 @@ type signUpOptFunc func(opts *signUpOpts)
 func (f signInOptFunc) applySignInOpt(o *signInOpts) { f(o) }
 func (f signUpOptFunc) applySignUpOpt(o *signUpOpts) { f(o) }
 
+type configuredDocs map[appdef.QName]func(verifiedValues map[string]string) map[string]any
+
 type Login struct {
 	Name, Pwd         string
 	PseudoProfileWSID istructs.WSID
 	AppQName          appdef.AppQName
 	subjectKind       istructs.SubjectKindType
 	clusterID         istructs.ClusterID
-	docs              map[appdef.QName]func(verifiedValues map[string]string) map[string]interface{}
+	docs              configuredDocs
 	subjects          []subject
 }
 
@@ -105,7 +107,7 @@ type WSParams struct {
 	InitDataJSON   string
 	ownerLoginName string
 	ClusterID      istructs.ClusterID
-	docs           map[appdef.QName]func(verifiedValues map[string]string) map[string]interface{}
+	docs           configuredDocs
 	childs         []WSParams
 	subjects       []subject
 }
