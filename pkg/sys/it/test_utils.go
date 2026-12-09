@@ -7,16 +7,17 @@ package sys_it
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"regexp"
 	"runtime"
+	"slices"
 	"time"
 
-	"slices"
-
+	"github.com/stretchr/testify/require"
 	"github.com/voedger/voedger/pkg/appdef"
 	"github.com/voedger/voedger/pkg/coreutils/federation"
 	"github.com/voedger/voedger/pkg/goutils/httpu"
-	"github.com/voedger/voedger/pkg/goutils/logger"
+	"github.com/voedger/voedger/pkg/goutils/jsonu"
 	"github.com/voedger/voedger/pkg/istructs"
 	"github.com/voedger/voedger/pkg/sys/invite"
 	it "github.com/voedger/voedger/pkg/vit"
@@ -25,46 +26,41 @@ import (
 const awaitTime = 100 * time.Millisecond
 
 func InitiateEmailVerification(vit *it.VIT, prn *it.Principal, entity appdef.QName, field, email string, targetWSID istructs.WSID, opts ...httpu.ReqOptFunc) (token, code string) {
-	return InitiateEmailVerificationFunc(vit, func() *federation.FuncResponse {
-		body := fmt.Sprintf(`{"args":{"Entity":%q,"Field":%q,"Email":%q,"TargetWSID":%d},"elements":[{"fields":["VerificationToken"]}]}`, entity, field, email, targetWSID)
-		return vit.PostApp(prn.AppQName, prn.ProfileWSID, "q.sys.InitiateEmailVerification", body, opts...)
-	})
+	vit.T.Helper()
+	resp := vit.QueryApp(prn.AppQName, prn.ProfileWSID, "sys.InitiateEmailVerification", map[string]any{
+		"Entity": entity, "Field": field, "Email": email, "TargetWSID": targetWSID,
+	}, opts...)
+	return resp.Result()["VerificationToken"].(string), captureVerificationCode(vit)
 }
 
 func InitiateEmailVerificationFunc(vit *it.VIT, f func() *federation.FuncResponse) (token, code string) {
 	resp := f()
+	return resp.SectionRow()[0].(string), captureVerificationCode(vit)
+}
+
+func captureVerificationCode(vit *it.VIT) string {
+	vit.T.Helper()
 	emailMessage := vit.CaptureEmail()
-	r := regexp.MustCompile(`(?P<code>\d{6})`)
-	matches := r.FindStringSubmatch(emailMessage.Body)
-	code = matches[0]
-	token = resp.SectionRow()[0].(string)
-	return token, code
+	code := regexp.MustCompile(`\d{6}`).FindString(emailMessage.Body)
+	require.NotEmpty(vit.T, code, "expected a six-digit verification code in the email")
+	return code
 }
 
 func WaitForIndexOffset(vit *it.VIT, ws *it.AppWorkspace, index appdef.QName, offset istructs.Offset) {
 	deadline := time.Now().Add(time.Second)
 	now := vit.Now().UTC()
-	body := fmt.Sprintf(`
-	{
-		"args":{"Query":"select LastOffset from %s where Year = %d and DayOfYear = %d"},
-		"elements":[{"fields":["Result"]}]
-	}`, index, now.Year(), now.YearDay())
-	type entity struct {
-		LastOffset istructs.Offset
-	}
+	query := fmt.Sprintf("select LastOffset from %s where Year = %d and DayOfYear = %d", index, now.Year(), now.YearDay())
 
 	for time.Now().Before(deadline) {
 		resp := vit.WaitFor(func() *federation.FuncResponse {
-			return vit.PostWS(ws, "q.sys.SqlQuery", body)
+			return vit.QueryApp(ws.AppQName(), ws.WSID, "sys.SqlQuery", map[string]any{"Query": query}, httpu.WithAuthorizeBy(ws.Owner.Token))
 		})
 
-		e := new(entity)
-
-		err := json.Unmarshal([]byte(resp.SectionRow(0)[0].(string)), e)
-		if err != nil {
-			logger.Error(err)
+		var row struct {
+			LastOffset istructs.Offset
 		}
-		if e.LastOffset == offset {
+		require.NoError(vit.T, json.Unmarshal([]byte(resp.Result()["Result"].(string)), &row))
+		if row.LastOffset == offset {
 			break
 		}
 	}
@@ -72,26 +68,27 @@ func WaitForIndexOffset(vit *it.VIT, ws *it.AppWorkspace, index appdef.QName, of
 
 func InitiateInvitationByEMail(vit *it.VIT, ws *it.AppWorkspace, expireDatetime int64, email, initialRoles, inviteEmailTemplate, inviteEmailSubject string) (inviteID istructs.RecordID) {
 	vit.T.Helper()
-	body := fmt.Sprintf(`{"args":{"Email":%q,"Roles":%q,"ExpireDatetime":%d,"EmailTemplate":%q,"EmailSubject":%q}}`,
+	body := jsonu.Jprintf(`{"args":{"Email":%q,"Roles":%q,"ExpireDatetime":%d,"EmailTemplate":%q,"EmailSubject":%q}}`,
 		email, initialRoles, expireDatetime, inviteEmailTemplate, inviteEmailSubject)
-	return vit.PostWS(ws, "c.sys.InitiateInvitationByEMail", body).NewID()
+	return vit.Func(it.WorkspacePath(ws.AppQName(), ws.WSID)+"/commands/sys.InitiateInvitationByEMail", body, httpu.WithAuthorizeBy(ws.Owner.Token)).NewID()
 }
 
 func InitiateJoinWorkspace(vit *it.VIT, ws *it.AppWorkspace, inviteID istructs.RecordID, login *it.Principal, verificationCode string, opts ...httpu.ReqOptFunc) {
 	vit.T.Helper()
 	opts = append(opts, httpu.WithAuthorizeBy(login.Token))
-	vit.PostWS(ws, "c.sys.InitiateJoinWorkspace", fmt.Sprintf(`{"args":{"InviteID":%d,"VerificationCode":%q}}`, inviteID, verificationCode), opts...)
+	body := jsonu.Jprintf(`{"args":{"InviteID":%d,"VerificationCode":%q}}`, inviteID, verificationCode)
+	vit.Func(it.WorkspacePath(ws.AppQName(), ws.WSID)+"/commands/sys.InitiateJoinWorkspace", body, opts...)
 }
 
 func WaitForInviteState(vit *it.VIT, ws *it.AppWorkspace, inviteID istructs.RecordID, inviteStatesSeq ...invite.State) {
 	deadline := it.TestDeadline()
 	var actualInviteState invite.State
+	path := fmt.Sprintf("%s/docs/sys.Invite/%d?keys=State", it.WorkspacePath(ws.AppQName(), ws.WSID), inviteID)
 	for time.Now().Before(deadline) {
-		entity := vit.PostWS(ws, "q.sys.Collection", fmt.Sprintf(`
-		{"args":{"Schema":"sys.Invite"},
-		"elements":[{"fields":["State","sys.ID"]}],
-		"filters":[{"expr":"eq","args":{"field":"sys.ID","value":%d}}]}`, inviteID)).SectionRow(0)
-		actualInviteState = invite.State(entity[0].(float64))
+		resp := vit.GET(path, httpu.WithAuthorizeBy(ws.Owner.Token))
+		var doc struct{ State invite.State }
+		require.NoError(vit.T, json.Unmarshal([]byte(resp.Body), &doc))
+		actualInviteState = doc.State
 		if inviteStatesSeq[len(inviteStatesSeq)-1] == actualInviteState {
 			return
 		}
@@ -113,22 +110,19 @@ type joinedWorkspaceDesc struct {
 
 func findCDocJoinedWorkspaceByInvitingWorkspaceWSIDAndLogin(vit *it.VIT, invitingWorkspaceWSID istructs.WSID, login *it.Principal) joinedWorkspaceDesc {
 	vit.T.Helper()
-	resp := vit.PostProfile(login, "q.sys.Collection", fmt.Sprintf(`
-		{"args":{"Schema":"sys.JoinedWorkspace"},
-		"elements":[{"fields":[
-			"sys.ID",
-			"sys.IsActive",
-			"Roles",
-			"InvitingWorkspaceWSID",
-			"WSName"
-		]}],
-		"filters":[{"expr":"eq","args":{"field":"InvitingWorkspaceWSID","value":%d}}]}`, invitingWorkspaceWSID))
-	const wsNameIdx = 4
-	return joinedWorkspaceDesc{
-		id:                    int64(resp.SectionRow()[0].(float64)),
-		isActive:              resp.SectionRow()[1].(bool),
-		roles:                 resp.SectionRow()[2].(string),
-		invitingWorkspaceWSID: istructs.WSID(resp.SectionRow()[3].(float64)),
-		wsName:                resp.SectionRow()[wsNameIdx].(string),
+	path := it.WorkspacePath(login.AppQName, login.ProfileWSID) + "/cdocs/sys.JoinedWorkspace"
+	resp := vit.Func(path, "", httpu.WithMethod(http.MethodGet), httpu.WithAuthorizeBy(login.Token))
+	for _, row := range resp.QPv2Response {
+		if istructs.WSID(row["InvitingWorkspaceWSID"].(float64)) == invitingWorkspaceWSID {
+			return joinedWorkspaceDesc{
+				id:                    int64(row[appdef.SystemField_ID].(float64)),
+				isActive:              row[appdef.SystemField_IsActive].(bool),
+				roles:                 row["Roles"].(string),
+				invitingWorkspaceWSID: invitingWorkspaceWSID,
+				wsName:                row["WSName"].(string),
+			}
+		}
 	}
+	vit.T.Fatalf("joined workspace %d not found in profile %d", invitingWorkspaceWSID, login.ProfileWSID)
+	return joinedWorkspaceDesc{}
 }

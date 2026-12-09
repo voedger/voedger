@@ -75,7 +75,7 @@ func WithChild(wsKind appdef.QName, name, templateName string, templateParams st
 			ownerLoginName: ownerLoginName,
 			InitDataJSON:   string(initData),
 			ClusterID:      istructs.CurrentClusterID(),
-			docs:           map[appdef.QName]func(verifiedValues map[string]string) map[string]interface{}{},
+			docs:           configuredDocs{},
 		}
 		for _, opt := range opts {
 			opt(&newWSParams)
@@ -98,7 +98,7 @@ func WithChildWorkspace(wsKind appdef.QName, name, templateName string, template
 			ownerLoginName: ownerLoginName,
 			InitDataJSON:   string(initData),
 			ClusterID:      istructs.CurrentClusterID(),
-			docs:           map[appdef.QName]func(verifiedValues map[string]string) map[string]interface{}{},
+			docs:           configuredDocs{},
 		}
 		for _, opt := range opts {
 			opt(&wsParams)
