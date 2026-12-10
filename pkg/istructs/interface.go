@@ -148,10 +148,11 @@ type IEvents interface {
 	PutWlog(IPLogEvent) error
 
 	// @ConcurrentAccess R
-	// Use ReadToTheEnd to read the remaining events. Each callback owns its
-	// event and must release it after use
+	// Use ReadToTheEnd to read the remaining events. Each callback owns one event
+	// reference and should call event.Release() after its last use so the memory can be reused.
 	ReadPLog(ctx context.Context, partition PartitionID, offset Offset, toReadCount int, cb PLogEventsReaderCallback) (err error)
-	// ReadWLog transfers one event reference to the callback per row, like ReadPLog.
+	// ReadWLog transfers one event reference per row to the callback, which should
+	// call event.Release() after its last use so the memory can be reused.
 	ReadWLog(ctx context.Context, workspace WSID, offset Offset, toReadCount int, cb WLogEventsReaderCallback) (err error)
 
 	// Find wlog offset by ORecord id in records registry.

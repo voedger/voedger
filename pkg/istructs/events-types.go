@@ -168,14 +168,15 @@ type IObject interface {
 }
 
 // PLogEventsReaderCallback owns one reference per invocation, including single-event reads.
-// Release each event exactly once after its last use, even on error. If ownership
-// is transferred (for example to a queued workpiece), the recipient releases it.
+// The callback can transfer ownership, for example to a queued workpiece.
+// The final owner should call event.Release() once after its last use, even on error,
+// so the event's memory can be reused.
 type PLogEventsReaderCallback func(plogOffset Offset, event IPLogEvent) (err error)
 
 // WLogEventsReaderCallback owns one reference per invocation, including single-event reads.
-// Release each event exactly once after its last use, even on error, or transfer
-// that responsibility to the caller receiving the event. Its bytes and child rows
-// are valid only while the reference is held.
+// The callback can transfer ownership to the caller. The event's bytes and child
+// rows are valid only while the reference is held. The final owner should call
+// event.Release() once after its last use, even on error, so the memory can be reused.
 type WLogEventsReaderCallback func(wlogOffset Offset, event IWLogEvent) (err error)
 
 type GenericRawEventBuilderParams struct {

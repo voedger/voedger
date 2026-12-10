@@ -17,9 +17,9 @@ type IStateStorage interface {
 	NewKeyBuilder(entity appdef.QName, existingKeyBuilder istructs.IStateKeyBuilder) (newKeyBuilder istructs.IStateKeyBuilder)
 }
 type IWithGet interface {
-	// Get reads item from storage
-	// Nil value returned when item not found. The caller owns a returned
-	// IStateWLogValue and must release its event after use.
+	// Get reads an item from storage and returns nil if the item is missing.
+	// The caller owns a returned IStateWLogValue and should release its event
+	// after its last use so the memory can be reused.
 	Get(key istructs.IStateKeyBuilder) (value istructs.IStateValue, err error)
 }
 type IWithGetBatch interface {
@@ -27,8 +27,8 @@ type IWithGetBatch interface {
 	GetBatch(items []GetBatchItem) (err error)
 }
 type IWithRead interface {
-	// Read delivers matching items to callback. For sys.WLog, each invocation
-	// owns its row and must release the event after use.
+	// Read delivers matching items to the callback. For each sys.WLog row, the
+	// callback owns the event and should release it after its last use so the memory can be reused.
 	Read(key istructs.IStateKeyBuilder, callback istructs.ValueCallback) (err error)
 }
 type IWithApplyBatch interface {
