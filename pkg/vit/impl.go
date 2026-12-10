@@ -12,7 +12,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
+	"net/url"
 	"runtime"
 	"slices"
 	"strconv"
@@ -41,6 +43,7 @@ import (
 	payloads "github.com/voedger/voedger/pkg/itokens-payloads"
 	"github.com/voedger/voedger/pkg/state"
 	"github.com/voedger/voedger/pkg/sys/authnz"
+	"github.com/voedger/voedger/pkg/sys/invite"
 	"github.com/voedger/voedger/pkg/sys/verifier"
 	vvmpkg "github.com/voedger/voedger/pkg/vvm"
 )
@@ -254,7 +257,6 @@ func (vit *VIT) startVVM(vitCfg *VITConfig) (preConfig *vitPreConfig, err error)
 
 func (vit *VIT) createEntities(vitPreConfig *vitPreConfig) {
 	vit.T.Helper()
-	tb := vit.T
 	for _, app := range vitPreConfig.vitApps {
 		// generate verified value tokens if queried
 		//                desiredValue token
@@ -288,19 +290,7 @@ func (vit *VIT) createEntities(vitPreConfig *vitPreConfig) {
 
 			createSubjects(vit, prn.Token, login.subjects, login.AppQName, prn.ProfileWSID)
 
-			for doc, dataFactory := range login.docs {
-				if !vit.PostProfile(prn, "q.sys.Collection", fmt.Sprintf(`{"args":{"Schema":%q}}`, doc)).IsEmpty() {
-					continue
-				}
-				data := dataFactory(verifiedValues)
-				data[appdef.SystemField_ID] = 1
-				data[appdef.SystemField_QName] = doc.String()
-
-				bb, err := json.Marshal(data)
-				require.NoError(tb, err)
-
-				vit.PostProfile(prn, "c.sys.CUD", fmt.Sprintf(`{"cuds":[{"fields":%s}]}`, bb))
-			}
+			vit.createConfiguredDocs(prn.AppQName, prn.ProfileWSID, prn.Token, login.docs, verifiedValues)
 		}
 
 		sysToken, err := payloads.GetSystemPrincipalToken(vit, app.name)
@@ -327,21 +317,28 @@ func (vit *VIT) createEntities(vitPreConfig *vitPreConfig) {
 	vit.checkVVMProblemCtx()
 }
 
-func handleWSParam(vit *VIT, appWS *AppWorkspace, appWorkspaces map[string]*AppWorkspace, verifiedValues map[string]string, token string) {
-	for doc, dataFactory := range appWS.docs {
-		if !vit.PostWS(appWS, "q.sys.Collection", fmt.Sprintf(`{"args":{"Schema":%q}}`, doc), httpu.WithAuthorizeBy(token)).IsEmpty() {
+func (vit *VIT) createConfiguredDocs(app appdef.AppQName, wsid istructs.WSID, token string, docs configuredDocs, verifiedValues map[string]string) {
+	vit.T.Helper()
+	for doc, fields := range docs {
+		if vit.findDocID(app, wsid, token, doc.String()) != istructs.NullRecordID {
 			continue
 		}
-		data := dataFactory(verifiedValues)
-		data[appdef.SystemField_ID] = 1
-		data[appdef.SystemField_QName] = doc.String()
-
-		bb, err := json.Marshal(data)
-		require.NoError(vit.T, err)
-
-		vit.PostWS(appWS, "c.sys.CUD", fmt.Sprintf(`{"cuds":[{"fields":%s}]}`, bb), httpu.WithAuthorizeBy(token))
+		vit.insertDoc(app, wsid, token, doc, fields(verifiedValues))
 	}
+}
 
+func (vit *VIT) insertDoc(app appdef.AppQName, wsid istructs.WSID, token string, doc appdef.QName, data map[string]any) {
+	vit.T.Helper()
+	fields := make(map[string]any, len(data)+2)
+	maps.Copy(fields, data)
+	fields[appdef.SystemField_ID] = 1
+	fields[appdef.SystemField_QName] = doc
+	body := coreutils.CUDs{{Fields: fields}}.ToJSON()
+	vit.Func(WorkspacePath(app, wsid)+"/commands/sys.CUD", body, httpu.WithAuthorizeBy(token))
+}
+
+func handleWSParam(vit *VIT, appWS *AppWorkspace, appWorkspaces map[string]*AppWorkspace, verifiedValues map[string]string, token string) {
+	vit.createConfiguredDocs(appWS.AppQName(), appWS.WSID, token, appWS.docs, verifiedValues)
 	createSubjects(vit, token, appWS.subjects, appWS.AppQName(), appWS.WSID)
 
 	for _, childWSParams := range appWS.childs {
@@ -367,9 +364,12 @@ func createSubjects(vit *VIT, token string, subjects []subject, appQName appdef.
 			}
 			roles.WriteString(role.String())
 		}
-		body := fmt.Sprintf(`{"cuds":[{"fields":{"sys.ID":1,"sys.QName":"sys.Subject","Login":%q,"Roles":%q,"SubjectKind":%d,"ProfileWSID":%d}}]}`,
-			subject.login, roles.String(), subject.subjectKind, vit.principals[appQName][subject.login].ProfileWSID)
-		vit.PostApp(appQName, wsid, "c.sys.CUD", body, httpu.WithAuthorizeBy(token))
+		vit.insertDoc(appQName, wsid, token, invite.QNameCDocSubject, map[string]any{
+			"Login":       subject.login,
+			"Roles":       roles.String(),
+			"SubjectKind": subject.subjectKind,
+			"ProfileWSID": vit.principals[appQName][subject.login].ProfileWSID,
+		})
 	}
 }
 
@@ -499,13 +499,17 @@ func (vit *VIT) UploadBLOB(appQName appdef.AppQName, wsid istructs.WSID, name st
 
 func (vit *VIT) SQLQueryRows(ws *AppWorkspace, sqlQuery string, fmtArgs ...any) []map[string]interface{} {
 	vit.T.Helper()
-	body := fmt.Sprintf(`{"args":{"Query":%q},"elements":[{"fields":["Result"]}]}`, fmt.Sprintf(sqlQuery, fmtArgs...))
-	resp := vit.PostWS(ws, "q.sys.SqlQuery", body, httpu.WithAuthorizeBy(ws.Owner.Token))
-	res := []map[string]interface{}{}
-	for _, elem := range resp.Sections[0].Elements {
-		m := map[string]interface{}{}
-		require.NoError(vit.T, json.Unmarshal([]byte(elem[0][0][0].(string)), &m))
-		res = append(res, m)
+	return vit.sqlQueryRows(ws.AppQName(), ws.WSID, ws.Owner.Token, fmt.Sprintf(sqlQuery, fmtArgs...))
+}
+
+func (vit *VIT) sqlQueryRows(app appdef.AppQName, wsid istructs.WSID, token, query string) []map[string]any {
+	vit.T.Helper()
+	resp := vit.QueryApp(app, wsid, "sys.SqlQuery", map[string]any{"Query": query}, httpu.WithAuthorizeBy(token))
+	res := make([]map[string]any, 0, len(resp.QPv2Response))
+	for _, row := range resp.QPv2Response {
+		var record map[string]any
+		require.NoError(vit.T, json.Unmarshal([]byte(row["Result"].(string)), &record))
+		res = append(res, record)
 	}
 	return res
 }
@@ -626,17 +630,27 @@ func (vit *VIT) satisfySysErrorExpectations(funcResp *federation.FuncResponse, o
 	}
 }
 
+// WorkspacePath returns the relative APIv2 path for a workspace.
+func WorkspacePath(app appdef.AppQName, wsid istructs.WSID) string {
+	return fmt.Sprintf("api/v2/apps/%s/%s/workspaces/%d", url.PathEscape(app.Owner()), url.PathEscape(app.Name()), wsid)
+}
+
+// QueryApp executes an APIv2 workspace query with JSON arguments.
+func (vit *VIT) QueryApp(app appdef.AppQName, wsid istructs.WSID, query string, args map[string]any, opts ...httpu.ReqOptFunc) *federation.FuncResponse {
+	vit.T.Helper()
+	path := WorkspacePath(app, wsid) + "/queries/" + url.PathEscape(query)
+	if args != nil {
+		data, err := json.Marshal(args)
+		require.NoError(vit.T, err)
+		path += "?args=" + url.QueryEscape(string(data))
+	}
+	return vit.Func(path, "", append(slices.Clip(opts), httpu.WithMethod(http.MethodGet))...)
+}
+
+// PostApp exercises the APIv1 function endpoint for callers testing that protocol.
 func (vit *VIT) PostApp(appQName appdef.AppQName, wsid istructs.WSID, funcName string, body string, opts ...httpu.ReqOptFunc) *federation.FuncResponse {
 	vit.T.Helper()
-	vit.requireRunning()
-	url := fmt.Sprintf("%s/api/%s/%d/%s", vit.URLStr(), appQName, wsid, funcName)
-	o := []httpu.ReqOptFunc{createVITOpts(), httpu.WithOptsValidator(httpu.DenyGETAndDiscardResponse), httpu.WithDefaultMethod(http.MethodPost)}
-	o = append(o, opts...)
-	httpResp, err := vit.httpClient.Req(context.Background(), url, body, o...)
-	funcResp, err := federation.HTTPRespToFuncResp(httpResp, err)
-	require.NoError(vit.T, err)
-	vit.satisfySysErrorExpectations(funcResp, httpResp.Opts)
-	return funcResp
+	return vit.Func(fmt.Sprintf("api/%s/%d/%s", appQName, wsid, funcName), body, opts...)
 }
 
 func (vit *VIT) WaitFor(consumer func() *federation.FuncResponse) *federation.FuncResponse {
@@ -644,7 +658,7 @@ func (vit *VIT) WaitFor(consumer func() *federation.FuncResponse) *federation.Fu
 	start := time.Now()
 	for time.Since(start) < testTimeout {
 		resp := consumer()
-		if len(resp.Sections) > 0 {
+		if !resp.IsEmpty() {
 			return resp
 		}
 		logger.Info("waiting for projection")

@@ -162,7 +162,10 @@ func TestBasicUsage(t *testing.T) {
 	t.Run("500 internal server error command exec error", func(t *testing.T) {
 		logCap.Reset()
 		request := bus.Request{
-			Body:     []byte(`{"args":{"Text":"fire error"},"unloggedArgs":{"Password":"pass"}}`),
+			Body: []byte(`{
+				"args": {"Text": "fire error"},
+				"unloggedArgs": {"Password": "pass"}
+			}`),
 			AppQName: istructs.AppQName_untill_airs_bp,
 			WSID:     1,
 			Resource: "c.sys.Test",
@@ -180,7 +183,7 @@ func TestBasicUsage(t *testing.T) {
 		}
 		require.NoError(*respErr)
 
-		logCap.HasLine("stage=cp.error", "fire error")
+		logCap.HasLine("level=ERROR", "stage=cp.error", `msg="fire error, body: {\"args\":{\"Text\":\"fire error\"},\"unloggedArgs\":{\"Password\":\"pass\"}}"`)
 	})
 }
 

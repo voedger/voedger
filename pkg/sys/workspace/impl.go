@@ -5,6 +5,7 @@
 package workspace
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,7 +50,7 @@ func invokeCreateWorkspaceIDProjector(federation federation.IFederationWithRetry
 			targetApp := appQName.String()
 			targetClusterID := istructs.CurrentClusterID() // TODO: on https://github.com/voedger/voedger/commit/1e7ce3f2c546e9bf1332edb31a5beed5954bc476 was NullClusetrID!
 			wsidToCallCreateWSIDAt := coreutils.GetPseudoWSID(ownerWSID, wsName, targetClusterID)
-			if err := ApplyInvokeCreateWorkspaceID(federation, appQName, tokensAPI, wsName, wsKind, wsidToCallCreateWSIDAt, targetApp,
+			if err := ApplyInvokeCreateWorkspaceID(s.RequestContext(), federation, appQName, tokensAPI, wsName, wsKind, wsidToCallCreateWSIDAt, targetApp,
 				templateName, templateParams, rec, ownerWSID); err != nil {
 				return err
 			}
@@ -61,7 +62,7 @@ func invokeCreateWorkspaceIDProjector(federation federation.IFederationWithRetry
 // triggered by cdoc.registry.Login or by cdoc.sys.ChildWorkspace
 // wsid - pseudoProfile: crc32(wsName) or crc32(login)
 // sys/registry app
-func ApplyInvokeCreateWorkspaceID(federation federation.IFederationWithRetry, appQName appdef.AppQName, tokensAPI itokens.ITokens,
+func ApplyInvokeCreateWorkspaceID(ctx context.Context, federation federation.IFederationWithRetry, appQName appdef.AppQName, tokensAPI itokens.ITokens,
 	wsName string, wsKind appdef.QName, wsidToCallCreateWSIDAt istructs.WSID, targetApp string, templateName string, templateParams string,
 	ownerDoc istructs.ICUDRow, ownerWSID istructs.WSID) error {
 	// Call WS[$PseudoWSID].c.CreateWorkspaceID()
@@ -95,7 +96,7 @@ func ApplyInvokeCreateWorkspaceID(federation federation.IFederationWithRetry, ap
 			return createWSIDCmdErr
 		}
 		logger.Error(fmt.Sprintf("aproj.sys.InvokeCreateWorkspaceID: c.sys.CreateWorkspaceID failed: %s. Body:\n%s", createWSIDCmdErr.Error(), body))
-		return updateOwner(ownerWSID, ownerID, ownerApp, ownerQName.String(), istructs.NullWSID, createWSIDCmdErr, tokensAPI, federation)
+		return updateOwner(ctx, ownerWSID, ownerID, ownerApp, ownerQName.String(), istructs.NullWSID, createWSIDCmdErr, tokensAPI, federation)
 	}
 	return nil
 }
@@ -239,7 +240,7 @@ func invokeCreateWorkspaceProjector(federation federation.IFederationWithRetry, 
 				}
 				logger.Error("aproj.sys.InvokeCreateWorkspace: c.sys.CreateWorkspace failed: " + err.Error())
 				// nolint G115 ownerWSID came from WSID so its highest bit is always 0 -> no data loss possible
-				if err := updateOwner(istructs.WSID(ownerWSID), istructs.RecordID(ownerID), ownerApp, ownerQName, istructs.NullWSID, err, tokensAPI, federation); err != nil {
+				if err := updateOwner(s.RequestContext(), istructs.WSID(ownerWSID), istructs.RecordID(ownerID), ownerApp, ownerQName, istructs.NullWSID, err, tokensAPI, federation); err != nil {
 					return err
 				}
 			}
@@ -379,7 +380,7 @@ func initializeWorkspaceProjector(time timeu.ITime, federation federation.IFeder
 				wsError = errors.New(createErrorStr)
 				info("have new.createError, will just updateOwner():", createErrorStr)
 				// nolint G115: highest bit of newWSID is always 0 -> safe to cast to WSID
-				updateOwnerErr = updateOwner(istructs.WSID(rec.AsInt64(Field_OwnerWSID)), istructs.RecordID(rec.AsInt64(Field_OwnerID)), ownerApp, rec.AsString(Field_OwnerQName2),
+				updateOwnerErr = updateOwner(s.RequestContext(), istructs.WSID(rec.AsInt64(Field_OwnerWSID)), istructs.RecordID(rec.AsInt64(Field_OwnerID)), ownerApp, rec.AsString(Field_OwnerQName2),
 					istructs.WSID(newWSID), wsError, tokensAPI, federation)
 				continue
 			}
@@ -433,22 +434,24 @@ func initializeWorkspaceProjector(time timeu.ITime, federation federation.IFeder
 
 			if wsError == nil && wsPostInitFunc != nil {
 				// nolint G115
-				wsError = wsPostInitFunc(targetAppQName, wsDescr.AsQName(authnz.Field_WSKind), istructs.WSID(newWSID), federation, systemPrincipalToken_TargetApp)
+				wsError = wsPostInitFunc(s.RequestContext(), targetAppQName, wsDescr.AsQName(authnz.Field_WSKind), istructs.WSID(newWSID), federation, systemPrincipalToken_TargetApp)
 			}
 
 			// nolint G115
-			updateOwnerErr = updateOwner(istructs.WSID(rec.AsInt64(Field_OwnerWSID)), istructs.RecordID(rec.AsInt64(Field_OwnerID)), ownerApp, rec.AsString(Field_OwnerQName2),
+			updateOwnerErr = updateOwner(s.RequestContext(), istructs.WSID(rec.AsInt64(Field_OwnerWSID)), istructs.RecordID(rec.AsInt64(Field_OwnerID)), ownerApp, rec.AsString(Field_OwnerQName2),
 				istructs.WSID(newWSID), wsError, tokensAPI, federation)
 		}
 		return nil
 	}
 }
 
-func updateOwner(ownerWSID istructs.WSID, ownerID istructs.RecordID, ownerApp string, ownerQNameStr string, newWSID istructs.WSID, err error,
+func updateOwner(ctx context.Context, ownerWSID istructs.WSID, ownerID istructs.RecordID, ownerApp string, ownerQNameStr string, newWSID istructs.WSID, err error,
 	iTokens itokens.ITokens, federation federation.IFederationWithRetry) error {
 	errStr := ""
+	outcome := "ready"
 	if err != nil {
 		errStr = err.Error()
+		outcome = "error"
 	}
 
 	ownerAppQName, err := appdef.ParseAppQName(ownerApp)
@@ -468,7 +471,17 @@ func updateOwner(ownerWSID istructs.WSID, ownerID istructs.RecordID, ownerApp st
 	body := jsonu.Jprintf(`{"cuds":[{"sys.ID":%d,"fields":{%q:%d,%q:%q}}]}`,
 		ownerID, authnz.Field_WSID, newWSID, authnz.Field_WSError, errStr)
 	_, err = federation.Func(updateOwnerURL, body, httpu.WithAuthorizeBy(ownerAppToken), httpu.WithDiscardResponse())
-	return err
+	if err != nil {
+		return err
+	}
+	logger.InfoCtx(logger.WithContextAttrs(ctx, map[string]any{
+		"owner_app":         ownerApp,
+		"owner_wsid":        ownerWSID,
+		"owner_id":          ownerID,
+		logger.LogAttr_WSID: newWSID,
+		"outcome":           outcome,
+	}), "workspace.create.end")
+	return nil
 }
 
 func parseWSTemplateBLOBs(fsEntries []fs.DirEntry, blobIDs map[istructs.RecordID]map[string]struct{}, wsTemplateFS coreutils.EmbedFS,

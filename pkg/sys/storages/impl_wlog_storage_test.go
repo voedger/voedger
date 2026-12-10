@@ -5,7 +5,6 @@
 package storages
 
 import (
-	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/mock"
@@ -128,6 +127,6 @@ func TestWLogKeyBuilder(t *testing.T) {
 		kb.PutInt64(sys.Storage_WLog_Field_Offset, 20)
 		kb.PutInt64(sys.Storage_WLog_Field_WSID, 30)
 
-		require.Equal("storage:sys.WLog, wsid:30, offset:20, count:10", kb.(fmt.Stringer).String())
+		require.Equal("storage:sys.WLog, wsid:30, offset:20, count:10", kb.String())
 	})
 }

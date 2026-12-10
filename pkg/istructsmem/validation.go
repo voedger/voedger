@@ -259,7 +259,7 @@ func validateEventArgs(ev *eventType) (err error) {
 //
 // Checks that all required fields is filled.
 //
-// Checks that min and max occurrences of containers is not violated.
+// Checks minimum occurrences for all containers and maximum occurrences except for ODoc and ORecord containers.
 //
 // Checks that parent ID and container name is correct for children.
 //
@@ -268,6 +268,8 @@ func validateObject(o *objectType) (err error) {
 	err = validateRow(&o.rowType)
 
 	t := o.typ.(appdef.IWithContainers)
+	kind := o.typ.Kind()
+	checkMaxOccurs := kind != appdef.TypeKind_ODoc && kind != appdef.TypeKind_ORecord
 
 	// validate occurrences
 	for _, cont := range t.Containers() {
@@ -280,9 +282,9 @@ func validateObject(o *objectType) (err error) {
 				// ODoc «test.document» container «child» has not enough occurrences (0, minimum 1)
 				validateError(ECode_InvalidOccursMin, ErrMinOccursViolated(o, n, occurs, minO)))
 		}
-		if maxO := cont.MaxOccurs(); occurs > maxO {
+		if maxO := cont.MaxOccurs(); checkMaxOccurs && occurs > maxO {
 			err = errors.Join(err,
-				// ODoc «test.document» container «child» has too many occurrences (2, maximum 1)
+				// Object «test.object» container «child» has too many occurrences (2, maximum 1)
 				validateError(ECode_InvalidOccursMax, ErrMaxOccursViolated(o, n, occurs, maxO)))
 		}
 	}

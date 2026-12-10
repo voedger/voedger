@@ -153,7 +153,7 @@ func implServiceFactory(serviceChannel iprocbus.ServiceChannel,
 					statusCode := http.StatusOK
 					if err != nil {
 						statusCode = err.(coreutils.SysError).HTTPStatus // nolint errorlint
-						logger.ErrorCtx(qwork.msg.RequestCtx(), "qp.error", err)
+						logger.ErrorCtx(msg.RequestCtx(), "qp.error", err, ", body: ", processors.CompactRequestBody(requestBodyForLog(msg)))
 					}
 					if qwork.responseWriterGetter == nil || qwork.responseWriterGetter() == nil {
 						// have an error before 200ok is sent -> send the status from the actual error
@@ -573,6 +573,13 @@ func (m queryMessage) Body() []byte {
 		return m.body
 	}
 	return []byte("{}")
+}
+
+func requestBodyForLog(msg IQueryMessage) []byte {
+	if m, ok := msg.(queryMessage); ok {
+		return m.body // Body() supplies {} to the parser for an empty request.
+	}
+	return msg.Body()
 }
 
 func NewQueryMessage(requestCtx context.Context, appQName appdef.AppQName, partID istructs.PartitionID, wsid istructs.WSID,

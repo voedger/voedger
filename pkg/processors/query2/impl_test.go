@@ -7,12 +7,86 @@
 package query2
 
 import (
+	"context"
 	"fmt"
+	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/voedger/voedger/pkg/appdef"
+	"github.com/voedger/voedger/pkg/appparts"
+	"github.com/voedger/voedger/pkg/bus"
+	"github.com/voedger/voedger/pkg/goutils/logger"
+	"github.com/voedger/voedger/pkg/goutils/testingu"
+	"github.com/voedger/voedger/pkg/iprocbus"
+	"github.com/voedger/voedger/pkg/istructs"
+	"github.com/voedger/voedger/pkg/metrics"
+	"github.com/voedger/voedger/pkg/processors"
+	"github.com/voedger/voedger/pkg/state"
 )
+
+type undeliverableErrorReply struct{ bus.IResponder }
+
+func (undeliverableErrorReply) Respond(bus.ResponseMeta, any) error {
+	return bus.ErrSendResponseTimeout
+}
+
+func TestQueryErrorsLogParameters(t *testing.T) {
+	require := require.New(t)
+	// An undeployed app fails before parameters are parsed on both login paths.
+	parts, cleanup, err := appparts.New2(t.Context(), nil, nil, appparts.NullActualizerRunner, appparts.NullSchedulerRunner, nil, nil)
+	require.NoError(err)
+	t.Cleanup(cleanup)
+	channel := make(iprocbus.ServiceChannel)
+	service := ProvideServiceFactory()(channel, parts, 1, imetrics.Provide(), "vvm", nil, nil, nil, nil, nil, state.StateOpts{}, nil)
+	var wg sync.WaitGroup
+	wg.Go(func() { service.Run(t.Context()) })
+	t.Cleanup(wg.Wait)
+
+	t.Run("processing and delivery errors both include parameters", func(t *testing.T) {
+		logs := logger.StartCapture(t, logger.LogLevelError)
+		channel <- NewIQueryMessage(t.Context(), istructs.AppQName_test1_app1, 1, undeliverableErrorReply{},
+			map[string]string{"keys": "Name"}, 0, processors.APIPaths_Schema, appdef.NullQName, 0, "", "", appdef.NullQName, "")
+
+		const params = "params: map[keys:Name]"
+		logs.EventuallyHasLine("level=ERROR", "stage=qp.error", `msg="failed to send error: timeout sending response, `, params)
+		logs.HasLine("level=ERROR", "stage=qp.error", `msg="application test1/app1 not found: not found, `, params)
+	})
+
+	registry := istructs.AppQName_sys_registry
+	tokenQuery := appdef.NewQName("registry", "IssuePrincipalToken")
+	const loginArgs = `{"login": "public-reader", "password": "test-password-5355"}`
+	const tokenArgs = `{"Login": "registry-reader", "Password": "test-password-5355"}`
+	for _, tc := range []struct {
+		name  string
+		app   appdef.AppQName
+		path  processors.APIPath
+		qName appdef.QName
+		args  string
+	}{
+		{"login arguments are logged as received", istructs.AppQName_test1_app1, processors.APIPath_Auth_Login, appdef.NullQName, loginArgs},
+		{"forwarded arguments are logged as received", registry, processors.APIPath_Queries, tokenQuery, tokenArgs},
+		{"malformed login arguments are logged as received", istructs.AppQName_test1_app1, processors.APIPath_Auth_Login, appdef.NullQName, strings.TrimSuffix(loginArgs, "}")},
+		{"malformed forwarded arguments are logged as received", registry, processors.APIPath_Queries, tokenQuery, strings.TrimSuffix(tokenArgs, "}")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs := logger.StartCapture(t, logger.LogLevelError)
+			params := map[string]string{"args": tc.args}
+			sender := bus.NewIRequestSender(testingu.MockTime, func(ctx context.Context, _ bus.Request, responder bus.IResponder) {
+				channel <- NewIQueryMessage(ctx, tc.app, 1, responder, params, 0, tc.path, tc.qName, 0, "", "", appdef.NullQName, "")
+			})
+			rows, _, _, err := sender.SendRequest(t.Context(), bus.Request{})
+			require.NoError(err)
+			for range rows {
+			}
+			expected := "application " + tc.app.String() + " not found: not found, params: map[args:" + tc.args + "]"
+			logs.HasLine("level=ERROR", "stage=qp.error", "msg="+strconv.Quote(expected))
+		})
+	}
+}
 
 func Test_getCombinations(t *testing.T) {
 	t.Run("1x1", func(t *testing.T) {

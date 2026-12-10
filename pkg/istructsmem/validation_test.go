@@ -106,6 +106,25 @@ func Test_ValidEventArgs(t *testing.T) {
 		return b
 	}
 
+	t.Run("accepts ODoc children above the declared maximum", func(t *testing.T) {
+		e := oDocEvent(false)
+		doc := e.ArgumentObjectBuilder()
+		doc.PutRecordID(appdef.SystemField_ID, 1)
+		doc.PutInt32("RequiredField", 7)
+		expected := []istructs.RecordID{2, 3}
+		for _, id := range expected {
+			doc.ChildBuilder("child").PutRecordID(appdef.SystemField_ID, id)
+		}
+
+		event, err := e.BuildRawEvent()
+		require.NoError(err)
+		actual := make([]istructs.RecordID, 0)
+		for child := range event.ArgumentObject().Children("child") {
+			actual = append(actual, child.AsRecord().ID())
+		}
+		require.Equal(expected, actual)
+	})
+
 	t.Run("error if empty doc", func(t *testing.T) {
 		e := oDocEvent(false)
 		_, err := e.BuildRawEvent()
@@ -227,6 +246,8 @@ func Test_ValidEventArgs(t *testing.T) {
 			})
 
 			t.Run("error if max occurs exceeded", func(t *testing.T) {
+				t.Skip("AIR-5387: runtime maximum-occurrence validation is disabled for ODoc containers; retained to document the previous behavior")
+
 				e := oDocEvent(false)
 				doc := e.ArgumentObjectBuilder()
 				doc.PutRecordID(appdef.SystemField_ID, 1)
@@ -310,6 +331,114 @@ func Test_ValidEventArgs(t *testing.T) {
 			})
 		})
 	})
+}
+
+func Test_EventContainerOccurrences(t *testing.T) {
+	require := require.New(t)
+
+	for _, test := range []struct {
+		name              string
+		items             int
+		soldArticles      int
+		nestedChildren    int
+		minItems          appdef.Occurs
+		minNestedChildren appdef.Occurs
+		missingField      bool
+		expectedError     error
+		expectedCode      int
+	}{
+		{name: "accepts large ODoc containers", items: 167, soldArticles: 165},
+		{name: "accepts nested ORecord children above their maximum", items: 1, nestedChildren: 2},
+		{name: "rejects missing required ODoc children", minItems: 1,
+			expectedError: ErrMinOccursViolationError, expectedCode: ECode_InvalidOccursMin},
+		{name: "rejects missing required ORecord children", items: 1, minNestedChildren: 1,
+			expectedError: ErrMinOccursViolationError, expectedCode: ECode_InvalidOccursMin},
+		{name: "validates required fields beyond the ODoc maximum", items: 101, missingField: true,
+			expectedError: ErrFieldIsEmptyError, expectedCode: ECode_EmptyData},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			adb := builder.New()
+			adb.AddPackage("test", "test.com/test")
+			ws := adb.AddWorkspace(appdef.NewQName("test", "workspace"))
+			ws.AddCDoc(appdef.NewQName("test", "WSDesc"))
+			ws.SetDescriptor(appdef.NewQName("test", "WSDesc"))
+			docName := appdef.NewQName("test", "bill")
+			recName := appdef.NewQName("test", "item")
+			childName := appdef.NewQName("test", "detail")
+			ws.AddODoc(docName).
+				AddContainer("items", recName, test.minItems, 100).
+				AddContainer("sold_articles", recName, 0, 100)
+			rec := ws.AddORecord(recName)
+			rec.AddField("Value", appdef.DataKind_int32, true)
+			rec.AddContainer("children", childName, test.minNestedChildren, 1)
+			ws.AddORecord(childName).AddField("Value", appdef.DataKind_int32, true)
+
+			cfgs := make(AppConfigsType)
+			cfg := cfgs.AddBuiltInAppConfig(istructs.AppQName_test1_app1, adb)
+			cfg.SetNumAppWorkspaces(istructs.DefaultNumAppWorkspaces)
+			provider := Provide(cfgs, testTokensFactory(), simpleStorageProvider(), istructs.SequencesTrustLevel_0, nil)
+			app, err := provider.BuiltIn(istructs.AppQName_test1_app1)
+			require.NoError(err)
+			e := app.Events().GetNewRawEventBuilder(istructs.NewRawEventBuilderParams{
+				HandlingPartition: 1,
+				PLogOffset:        1,
+				Workspace:         1,
+				WLogOffset:        1,
+				QName:             docName,
+				RegisteredAt:      123456789,
+			})
+			doc := e.ArgumentObjectBuilder()
+			doc.PutRecordID(appdef.SystemField_ID, 1)
+			id := istructs.RecordID(1)
+			containers := []struct {
+				name  string
+				count int
+			}{
+				{"items", test.items},
+				{"sold_articles", test.soldArticles},
+			}
+			for _, container := range containers {
+				for i := range container.count {
+					id++
+					item := doc.ChildBuilder(container.name)
+					item.PutRecordID(appdef.SystemField_ID, id)
+					if !test.missingField || i < container.count-1 {
+						item.PutInt32("Value", int32(i))
+					}
+					for j := range test.nestedChildren {
+						id++
+						child := item.ChildBuilder("children")
+						child.PutRecordID(appdef.SystemField_ID, id)
+						child.PutInt32("Value", int32(j))
+					}
+				}
+			}
+
+			event, err := e.BuildRawEvent()
+			if test.expectedError != nil {
+				require.ErrorIs(err, test.expectedError)
+				var validationErr ValidateError
+				require.ErrorAs(err, &validationErr)
+				require.Equal(test.expectedCode, validationErr.Code())
+				return
+			}
+			require.NoError(err)
+			for _, container := range containers {
+				actual := 0
+				for item := range event.ArgumentObject().Children(container.name) {
+					require.Equal(int32(actual), item.AsInt32("Value"))
+					actual++
+					actualNested := 0
+					for child := range item.Children("children") {
+						require.Equal(int32(actualNested), child.AsInt32("Value"))
+						actualNested++
+					}
+					require.Equal(test.nestedChildren, actualNested)
+				}
+				require.Equal(container.count, actual)
+			}
+		})
+	}
 }
 
 func Test_ValidSysCudEvent(t *testing.T) {
@@ -684,12 +813,21 @@ func Test_IObjectBuilderBuild(t *testing.T) {
 
 	docName := appdef.NewQName("test", "document")
 	recName := appdef.NewQName("test", "record")
+	childName := appdef.NewQName("test", "child")
+	objName := appdef.NewQName("test", "object")
+	cDocName := appdef.NewQName("test", "cdoc")
+	cRecName := appdef.NewQName("test", "crecord")
 
 	t.Run("should be ok to build test application", func(t *testing.T) {
 		oDoc := wsb.AddODoc(docName)
 		oDoc.AddField("RequiredField", appdef.DataKind_string, true)
 		oDoc.AddContainer("child", recName, 0, appdef.Occurs_Unbounded)
-		_ = wsb.AddORecord(recName)
+		oDoc.AddContainer("bounded", recName, 0, 1)
+		wsb.AddORecord(recName).AddContainer("nested", childName, 0, 1)
+		wsb.AddORecord(childName).AddField("Value", appdef.DataKind_int32, true)
+		wsb.AddObject(objName).AddContainer("child", objName, 0, 1)
+		wsb.AddCDoc(cDocName).AddContainer("child", cRecName, 0, 1)
+		wsb.AddCRecord(cRecName)
 	})
 
 	cfgs := make(AppConfigsType, 1)
@@ -713,6 +851,67 @@ func Test_IObjectBuilderBuild(t *testing.T) {
 				Device:            1,
 				SyncedAt:          123456789,
 			})
+	}
+
+	for _, test := range []struct {
+		name           string
+		children       int
+		nestedChildren int
+	}{
+		{name: "accepts standalone ODoc children above their maximum", children: 2},
+		{name: "accepts nested ORecord children in a standalone ODoc", children: 1, nestedChildren: 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			doc := app.ObjectBuilder(docName)
+			doc.PutRecordID(appdef.SystemField_ID, 1)
+			doc.PutString("RequiredField", "value")
+			for i := range test.children {
+				rec := doc.ChildBuilder("bounded")
+				rec.PutRecordID(appdef.SystemField_ID, istructs.RecordID(i+2))
+				for j := range test.nestedChildren {
+					child := rec.ChildBuilder("nested")
+					child.PutRecordID(appdef.SystemField_ID, istructs.RecordID(j+10))
+					child.PutInt32("Value", int32(j+1))
+				}
+			}
+
+			object, err := doc.Build()
+			require.NoError(err)
+			require.Equal("value", object.AsString("RequiredField"))
+			actual := 0
+			for rec := range object.Children("bounded") {
+				require.Equal(istructs.RecordID(actual+2), rec.AsRecord().ID())
+				actual++
+				actualNested := 0
+				for child := range rec.Children("nested") {
+					actualNested++
+					require.Equal(int32(actualNested), child.AsInt32("Value"))
+				}
+				require.Equal(test.nestedChildren, actualNested)
+			}
+			require.Equal(test.children, actual)
+		})
+	}
+
+	for _, name := range []appdef.QName{objName, cDocName} {
+		t.Run("rejects excessive children for "+name.String(), func(t *testing.T) {
+			doc := app.ObjectBuilder(name)
+			if name == cDocName {
+				doc.PutRecordID(appdef.SystemField_ID, 1)
+			}
+			for i := range 2 {
+				child := doc.ChildBuilder("child")
+				if name == cDocName {
+					child.PutRecordID(appdef.SystemField_ID, istructs.RecordID(i+2))
+				}
+			}
+
+			_, err := doc.Build()
+			require.ErrorIs(err, ErrMaxOccursViolationError)
+			var validationErr ValidateError
+			require.ErrorAs(err, &validationErr)
+			require.Equal(ECode_InvalidOccursMax, validationErr.Code())
+		})
 	}
 
 	t.Run("should be error if required field is empty", func(t *testing.T) {

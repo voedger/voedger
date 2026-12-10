@@ -5,9 +5,7 @@
 package commandprocessor
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"time"
 
 	"github.com/voedger/voedger/pkg/goutils/logger"
@@ -201,7 +199,7 @@ func logHandlingError(cmd *cmdWorkpiece, err error) {
 	if err == nil {
 		return
 	}
-	body := compactBody(cmd.cmdMes.Body())
+	body := processors.CompactRequestBody(cmd.cmdMes.Body())
 	logCtx := logger.WithContextAttrs(cmd.cmdMes.RequestCtx(), map[string]any{
 		logger.LogAttr_VApp: cmd.cmdMes.AppQName(),
 		"partid":            cmd.cmdMes.PartitionID(),
@@ -214,12 +212,4 @@ func logSuccess(cmd *cmdWorkpiece) {
 		return
 	}
 	logger.LogCtx(cmd.cmdMes.RequestCtx(), 1, logger.LogLevelVerbose, "cp.success", "result: ", cmd.cmdResToLog)
-}
-
-func compactBody(body []byte) string {
-	var buf bytes.Buffer
-	if err := json.Compact(&buf, body); err != nil {
-		return string(body)
-	}
-	return buf.String()
 }

@@ -5,13 +5,13 @@
 package vit
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"math"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -115,85 +115,58 @@ func (vit *VIT) GetCDocLoginID(login Login) int64 {
 	as, err := vit.IAppStructsProvider.BuiltIn(istructs.AppQName_sys_registry)
 	require.NoError(vit.T, err) // notest
 	appWSID := coreutils.PseudoWSIDToAppWSID(login.PseudoProfileWSID, as.NumAppWorkspaces())
-	body := fmt.Sprintf(`{"args":{"Query":"select CDocLoginID from registry.LoginIdx where AppWSID = %d and AppIDLoginHash = '%s/%s'"}, "elements":[{"fields":["Result"]}]}`,
+	query := fmt.Sprintf("select CDocLoginID from registry.LoginIdx where AppWSID = %d and AppIDLoginHash = '%s/%s'",
 		appWSID, login.AppQName, registry.GetLoginHash(login.Name))
 	sys := vit.GetSystemPrincipal(istructs.AppQName_sys_registry)
-	resp := vit.PostApp(istructs.AppQName_sys_registry, login.PseudoProfileWSID, "q.sys.SqlQuery", body, httpu.WithAuthorizeBy(sys.Token))
-	m := map[string]interface{}{}
-	require.NoError(vit.T, json.Unmarshal([]byte(resp.SectionRow()[0].(string)), &m))
-	return int64(m["CDocLoginID"].(float64))
+	rows := vit.sqlQueryRows(sys.AppQName, login.PseudoProfileWSID, sys.Token, query)
+	require.NotEmpty(vit.T, rows, "login %q not found", login.Name)
+	return int64(rows[0]["CDocLoginID"].(float64))
 }
 
 func (vit *VIT) GetCDocWSKind(ws *AppWorkspace) (cdoc map[string]interface{}, id int64) {
 	vit.T.Helper()
-	return vit.getCDoc(ws.Owner.AppQName, ws.Kind, ws.WSID)
+	return vit.getCDoc(ws.AppQName(), ws.WSID, ws.Kind.String())
 }
 
-func (vit *VIT) getCDoc(appQName appdef.AppQName, qName appdef.QName, wsid istructs.WSID) (cdoc map[string]interface{}, id int64) {
+func (vit *VIT) getCDoc(appQName appdef.AppQName, wsid istructs.WSID, source string) (cdoc map[string]interface{}, id int64) {
 	vit.T.Helper()
-	body := bytes.NewBufferString(fmt.Sprintf(`{"args":{"Schema":%q},"elements":[{"fields":["sys.ID"`, qName))
-	fields := []string{}
-	as, err := vit.IAppStructsProvider.BuiltIn(appQName)
-	require.NoError(vit.T, err)
-	if doc := appdef.CDoc(as.AppDef().Type, qName); doc != nil {
-		for _, field := range doc.Fields() {
-			if field.IsSys() {
-				continue
-			}
-			fmt.Fprintf(body, `,%q`, field.Name())
-			fields = append(fields, field.Name())
-		}
-	}
-	body.WriteString("]}]}")
 	sys := vit.GetSystemPrincipal(appQName)
-	resp := vit.PostApp(appQName, wsid, "q.sys.Collection", body.String(), httpu.WithAuthorizeBy(sys.Token))
-	if len(resp.Sections) == 0 {
-		vit.T.Fatalf("no CDoc<%s> at workspace id %d", qName.String(), wsid)
-	}
-	id = int64(resp.SectionRow()[0].(float64))
-	cdoc = map[string]interface{}{}
-	for i, fieldName := range fields {
-		cdoc[fieldName] = resp.SectionRow()[i+1]
+	rows := vit.sqlQueryRows(appQName, wsid, sys.Token, "select * from "+source)
+	require.NotEmpty(vit.T, rows, "no CDoc<%s> at workspace id %d", source, wsid)
+	cdoc = rows[0]
+	id = int64(cdoc[appdef.SystemField_ID].(float64))
+	for field := range cdoc {
+		if appdef.IsSysField(field) {
+			delete(cdoc, field)
+		}
 	}
 	return cdoc, id
 }
 
 func (vit *VIT) GetCDocChildWorkspace(ws *AppWorkspace) (cdoc map[string]interface{}, id int64) {
 	vit.T.Helper()
-	return vit.getCDoc(ws.Owner.AppQName, authnz.QNameCDocChildWorkspace, ws.Owner.ProfileWSID)
+	sys := vit.GetSystemPrincipal(ws.AppQName())
+	doc := authnz.QNameCDocChildWorkspace.String()
+	childID := vit.findDocID(ws.AppQName(), ws.Owner.ProfileWSID, sys.Token, doc)
+	require.NotEqual(vit.T, istructs.NullRecordID, childID, "no %s at workspace id %d", doc, ws.Owner.ProfileWSID)
+	return vit.getCDoc(ws.AppQName(), ws.Owner.ProfileWSID, fmt.Sprintf("%s.%d", doc, childID))
 }
 
-func (vit *VIT) waitForWorkspace(wsName string, owner *Principal, respGetter func(owner *Principal, body string) *federation.FuncResponse, expectWSInitErrorChunks ...string) (ws *AppWorkspace) {
-	const (
-		// respect linter
-		tmplNameIdx   = 3
-		tmplParamsIdx = 4
-		wsidIdx       = 5
-		wsErrIdx      = 6
-	)
+func (vit *VIT) waitForWorkspace(wsName string, owner *Principal, parentWSID istructs.WSID, opts []httpu.ReqOptFunc, expectWSInitErrorChunks ...string) (ws *AppWorkspace) {
+	vit.T.Helper()
 	deadline := time.Now().Add(getWorkspaceInitAwaitTimeout())
 	logger.Verbose("workspace", wsName, "awaiting started")
+	opts = append(slices.Clip(opts), httpu.WithDefaultAuthorize(owner.Token))
 	for time.Now().Before(deadline) {
-		body := fmt.Sprintf(`
-			{
-				"args": {
-					"WSName": %q
-				},
-				"elements":[
-					{
-						"fields":["WSName", "WSKind", "WSKindInitializationData", "TemplateName", "TemplateParams", "WSID", "WSError"]
-					}
-				]
-			}`, wsName)
-
-		resp := respGetter(owner, body)
-		wsid := istructs.WSID(resp.SectionRow()[wsidIdx].(float64))
-		wsError := resp.SectionRow()[wsErrIdx].(string)
+		resp := vit.QueryApp(owner.AppQName, parentWSID, "sys.QueryChildWorkspaceByName", map[string]any{"WSName": wsName}, opts...)
+		row := resp.Result()
+		wsid := istructs.WSID(row["WSID"].(float64))
+		wsError := row["WSError"].(string)
 		if wsid == 0 && len(wsError) == 0 {
 			time.Sleep(workspaceQueryDelay)
 			continue
 		}
-		wsKind, err := appdef.ParseQName(resp.SectionRow()[1].(string))
+		wsKind, err := appdef.ParseQName(row["WSKind"].(string))
 		require.NoError(vit.T, err)
 
 		if len(expectWSInitErrorChunks) > 0 {
@@ -210,11 +183,11 @@ func (vit *VIT) waitForWorkspace(wsName string, owner *Principal, respGetter fun
 		}
 
 		return &AppWorkspace{
-			Name:           resp.SectionRow()[0].(string),
+			Name:           row["WSName"].(string),
 			Kind:           wsKind,
-			InitDataJSON:   resp.SectionRow()[2].(string),
-			TemplateName:   resp.SectionRow()[tmplNameIdx].(string),
-			TemplateParams: resp.SectionRow()[tmplParamsIdx].(string),
+			InitDataJSON:   row["WSKindInitializationData"].(string),
+			TemplateName:   row["TemplateName"].(string),
+			TemplateParams: row["TemplateParams"].(string),
 			ClusterID:      istructs.CurrentClusterID(),
 			ownerLoginName: owner.Name,
 			WSID:           wsid,
@@ -230,13 +203,13 @@ func (vit *VIT) WaitForProfile(cdocLoginID istructs.RecordID, login string, _ ap
 	vit.T.Helper()
 	deadline := time.Now().Add(getWorkspaceInitAwaitTimeout())
 	pseudoWSID := coreutils.GetPseudoWSID(istructs.NullWSID, login, istructs.CurrentClusterID())
-	queryCDocLoginBody := fmt.Sprintf(`{"args":{"Query":"select * from registry.Login.%d"},"elements":[{"fields":["Result"]}]}`, cdocLoginID)
+	query := fmt.Sprintf("select * from registry.Login.%d", cdocLoginID)
 	sysToken, err := payloads.GetSystemPrincipalToken(vit.ITokens, istructs.AppQName_sys_registry)
 	require.NoError(vit.T, err)
 	for time.Now().Before(deadline) {
-		resp := vit.PostApp(istructs.AppQName_sys_registry, pseudoWSID, "q.sys.SqlQuery", queryCDocLoginBody, httpu.WithAuthorizeBy(sysToken))
-		m := map[string]interface{}{}
-		require.NoError(vit.T, json.Unmarshal([]byte(resp.SectionRow()[0].(string)), &m))
+		rows := vit.sqlQueryRows(istructs.AppQName_sys_registry, pseudoWSID, sysToken, query)
+		require.NotEmpty(vit.T, rows, "login record %d not found", cdocLoginID)
+		m := rows[0]
 		wsError := m["WSError"].(string)
 		if len(wsError) > 0 {
 			if len(expectWSInitErrorChunks) > 0 {
@@ -263,15 +236,11 @@ func (vit *VIT) WaitForProfile(cdocLoginID istructs.RecordID, login string, _ ap
 }
 
 func (vit *VIT) WaitForWorkspace(wsName string, owner *Principal, expectWSInitErrorChunks ...string) (ws *AppWorkspace) {
-	return vit.waitForWorkspace(wsName, owner, func(owner *Principal, body string) *federation.FuncResponse {
-		return vit.PostProfile(owner, "q.sys.QueryChildWorkspaceByName", body)
-	}, expectWSInitErrorChunks...)
+	return vit.waitForWorkspace(wsName, owner, owner.ProfileWSID, nil, expectWSInitErrorChunks...)
 }
 
 func (vit *VIT) WaitForChildWorkspace(parentWS *AppWorkspace, wsName string, opts ...httpu.ReqOptFunc) (ws *AppWorkspace) {
-	return vit.waitForWorkspace(wsName, parentWS.Owner, func(_ *Principal, body string) *federation.FuncResponse {
-		return vit.PostWS(parentWS, "q.sys.QueryChildWorkspaceByName", body, opts...)
-	})
+	return vit.waitForWorkspace(wsName, parentWS.Owner, parentWS.WSID, opts)
 }
 
 func DoNotFailOnTimeout() ISignInOpt {
@@ -324,25 +293,27 @@ func (vit *VIT) SignIn(login Login, options ...ISignInOpt) (prn *Principal) {
 // owner could be *vit.Principal or *vit.AppWorkspace
 func (vit *VIT) InitChildWorkspace(wsd WSParams, ownerIntf interface{}, opts ...httpu.ReqOptFunc) {
 	vit.T.Helper()
-	body := fmt.Sprintf(`{
-		"args": {
-			"WSName": %q,
-			"WSKind": %q,
-			"WSKindInitializationData": %q,
-			"TemplateName": %q,
-			"TemplateParams": %q,
-			"WSClusterID": %d
-		}
-	}`, wsd.Name, wsd.Kind.String(), wsd.InitDataJSON, wsd.TemplateName, wsd.TemplateParams, wsd.ClusterID)
-
+	body, err := json.Marshal(map[string]any{"args": map[string]any{
+		"WSName":                   wsd.Name,
+		"WSKind":                   wsd.Kind,
+		"WSKindInitializationData": wsd.InitDataJSON,
+		"TemplateName":             wsd.TemplateName,
+		"TemplateParams":           wsd.TemplateParams,
+		"WSClusterID":              wsd.ClusterID,
+	}})
+	require.NoError(vit.T, err)
+	var prn *Principal
+	var wsid istructs.WSID
 	switch owner := ownerIntf.(type) {
 	case *Principal:
-		vit.PostProfile(owner, "c.sys.InitChildWorkspace", body, opts...)
+		prn, wsid = owner, owner.ProfileWSID
 	case *AppWorkspace:
-		vit.PostWS(owner, "c.sys.InitChildWorkspace", body, opts...)
+		prn, wsid = owner.Owner, owner.WSID
 	default:
 		panic("ownerIntf could be vit.*Principal or vit.*AppWorkspace only")
 	}
+	opts = append(slices.Clip(opts), httpu.WithDefaultAuthorize(prn.Token))
+	vit.Func(WorkspacePath(prn.AppQName, wsid)+"/commands/sys.InitChildWorkspace", string(body), opts...)
 }
 
 func SimpleWSParams(wsName string) WSParams {
@@ -410,14 +381,19 @@ func (vit *VIT) MetricsRequest(client httpu.IHTTPClient, opts ...httpu.ReqOptFun
 
 func (vit *VIT) GetAny(entity string, ws *AppWorkspace) istructs.RecordID {
 	vit.T.Helper()
-	body := fmt.Sprintf(`{"args":{"Query":"select DocID from sys.CollectionView where PartKey = 1 and DocQName = '%s'"},"elements":[{"fields":["Result"]}]}`, entity)
-	resp := vit.PostWS(ws, "q.sys.SqlQuery", body)
-	if len(resp.Sections) == 0 {
-		vit.T.Fatalf("no %s at workspace id %d", entity, ws.WSID)
+	id := vit.findDocID(ws.AppQName(), ws.WSID, ws.Owner.Token, entity)
+	require.NotEqual(vit.T, istructs.NullRecordID, id, "no %s at workspace id %d", entity, ws.WSID)
+	return id
+}
+
+func (vit *VIT) findDocID(app appdef.AppQName, wsid istructs.WSID, token, entity string) istructs.RecordID {
+	vit.T.Helper()
+	query := fmt.Sprintf("select DocID from sys.CollectionView where PartKey = 1 and DocQName = '%s' limit 1", strings.ReplaceAll(entity, "'", "''"))
+	rows := vit.sqlQueryRows(app, wsid, token, query)
+	if len(rows) == 0 {
+		return istructs.NullRecordID
 	}
-	data := map[string]interface{}{}
-	require.NoError(vit.T, json.Unmarshal([]byte(resp.SectionRow()[0].(string)), &data))
-	return istructs.RecordID(data["DocID"].(float64))
+	return istructs.RecordID(rows[0]["DocID"].(float64))
 }
 
 func (vit *VIT) RatePerPeriod(appQName appdef.AppQName, rateQName appdef.QName) (count appdef.RateCount, perPeriod time.Duration) {
@@ -431,7 +407,7 @@ func (vit *VIT) RatePerPeriod(appQName appdef.AppQName, rateQName appdef.QName) 
 
 func NewLogin(name, pwd string, appQName appdef.AppQName, subjectKind istructs.SubjectKindType, clusterID istructs.ClusterID) Login {
 	pseudoWSID := coreutils.GetPseudoWSID(istructs.NullWSID, name, istructs.CurrentClusterID())
-	return Login{name, pwd, pseudoWSID, appQName, subjectKind, clusterID, map[appdef.QName]func(verifiedValues map[string]string) map[string]interface{}{}, []subject{}}
+	return Login{name, pwd, pseudoWSID, appQName, subjectKind, clusterID, configuredDocs{}, []subject{}}
 }
 
 func TestDeadline() time.Time {
