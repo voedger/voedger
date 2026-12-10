@@ -73,6 +73,9 @@ type ExecQueryArgs struct {
 	Intents IIntents
 }
 
+// IState provides access to extension state. A successful sys.WLog lookup transfers its event reference to the caller.
+// For Read, CanExistAll and MustExistAll, the callback owns the reference for each sys.WLog row.
+// The owner should release the event after its last use, even on error, so its memory can be reused.
 type IState interface {
 	// NewKey returns a Key builder for specified storage and entity name
 	KeyBuilder(storage, entity appdef.QName) (builder IStateKeyBuilder, err error)
@@ -157,6 +160,10 @@ type IStateViewValue interface {
 	AsRecord(name string) IRecord
 }
 
+// IStateWLogValue and its nested values borrow data from the same event.
+// Repeated calls to AsEvent return the same reference.
+// The owner should call AsEvent().Release() once after the last use of the value
+// and its children so the event's memory can be reused.
 type IStateWLogValue interface {
 	AsEvent() IWLogEvent
 }

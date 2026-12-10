@@ -167,10 +167,16 @@ type IObject interface {
 	AsRecord() IRecord
 }
 
-// It's desirable but not necessary to call event.Release() after event using
+// PLogEventsReaderCallback owns one reference per invocation, including single-event reads.
+// The callback can transfer ownership, for example to a queued workpiece.
+// The final owner should call event.Release() once after its last use, even on error,
+// so the event's memory can be reused.
 type PLogEventsReaderCallback func(plogOffset Offset, event IPLogEvent) (err error)
 
-// It's desirable but not necessary to call event.Release() after event using
+// WLogEventsReaderCallback owns one reference per invocation, including single-event reads.
+// The callback can transfer ownership to the caller. The event's bytes and child
+// rows are valid only while the reference is held. The final owner should call
+// event.Release() once after its last use, even on error, so the memory can be reused.
 type WLogEventsReaderCallback func(wlogOffset Offset, event IWLogEvent) (err error)
 
 type GenericRawEventBuilderParams struct {
