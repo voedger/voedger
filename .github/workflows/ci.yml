@@ -17,14 +17,3 @@ jobs:
       install_tinygo: "true"
     secrets:
       reporeading_token: ${{ secrets.REPOREADING_TOKEN }}
-
-
-  call-workflow-cd_voeger:
-    needs: call-workflow-ci
-    if: github.repository == 'voedger/voedger'
-    uses: voedger/voedger/.github/workflows/cd-voedger.yml@main
-    secrets:
-      dockerusername: ${{ secrets.DOCKER_USERNAME }}
-      dockerpassword: ${{ secrets.DOCKER_PASSWORD }}
-      personaltoken: ${{ secrets.PERSONAL_TOKEN }}
-      reporeading_token: ${{ secrets.REPOREADING_TOKEN }}
