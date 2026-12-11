@@ -4,7 +4,7 @@
 
 | Workflow                     | Trigger                             | Purpose                            |
 | ---------------------------- | ----------------------------------- | ---------------------------------- |
-| `ci.yml`                     | Push to main (excl. pkg/istorage)   | Run CI tests, build Docker image   |
+| `ci.yml`                     | Push to main (excl. pkg/istorage)   | Run CI tests                       |
 | `ci_pr.yml`                  | PR (excl. pkg/istorage)             | Run CI tests                       |
 | `ci-full.yml`                | Daily 5 AM UTC / manual             | Full test suite with race detector |
 | `ci-pkg-storage.yml`         | Push/PR to pkg/istorage paths       | Run storage backend tests          |
@@ -13,7 +13,6 @@
 | `cp.yml`                     | Reusable workflow                   | Cherry pick commits                |
 | `linkIssue.yml`              | Issue closed                        | Link issue to milestone            |
 | `unlinkIssue.yml`            | Issue reopened                      | Unlink issue from milestone        |
-| `cd-voedger.yml`             | Reusable workflow                   | Build and push Docker image        |
 | `ctool-integration-test.yml` | Manual                              | Integration tests for ctool        |
 
 ---
@@ -85,7 +84,7 @@ secrets:
 
 ### checkout-and-setup-go (Composite Action)
 
-Used by storage tests and CD workflow.
+Used by storage tests.
 
 ```yaml
 uses: untillpro/ci-action/checkout-and-setup-go@main
@@ -115,7 +114,6 @@ Scripts called from `https://raw.githubusercontent.com/untillpro/ci-action/main/
 
 1. Calls `untillpro/ci-action/.github/workflows/ci.yml@main`
    - short_test: true, go_race: false, install_tinygo: true
-2. Calls `cd-voedger.yml` to build Docker image
 
 ### PR (ci_pr.yml)
 
@@ -126,7 +124,6 @@ Scripts called from `https://raw.githubusercontent.com/untillpro/ci-action/main/
 1. Calls `untillpro/ci-action/.github/workflows/ci.yml@main`
    - go_race: true, short_test: false (full tests)
 2. On failure: Creates issue via `create_issue.yml`
-3. Calls `cd-voedger.yml` to build Docker image
 
 ### Storage Tests (ci-pkg-storage.yml)
 
@@ -195,7 +192,6 @@ graph TD
         CW1["ci.yml"]
         CW2["ci_pr.yml"]
         CW3["cp.yml"]
-        CW7["cd-voedger.yml (local)"]
         CW9["create_issue.yml"]
     end
 
@@ -208,7 +204,6 @@ graph TD
         D1["✓ Tests Pass"]
         D2["✗ Tests Fail"]
         D3["📊 Coverage Report"]
-        D4["🐳 Docker Image"]
         D6["📝 Issue Comment"]
         D7["🏷️ Milestone Link"]
     end
@@ -223,10 +218,8 @@ graph TD
     E9 --> W9
 
     W1 --> CW1
-    W1 --> CW7
     W2 --> CW2
     W4 --> CW1
-    W4 --> CW7
     W5 --> CW3
     W6 --> ST1
     W6 --> ST2
@@ -238,7 +231,6 @@ graph TD
     CW1 --> D3
     CW2 --> D1
     CW2 --> D2
-    CW7 --> D4
     CW3 --> D6
     ST1 --> D1
     ST1 --> D2
@@ -268,13 +260,11 @@ graph TD
     style CW1 fill:#81d4fa
     style CW2 fill:#81d4fa
     style CW3 fill:#ce93d8
-    style CW7 fill:#ffcc80
     style CW9 fill:#ce93d8
 
     style D1 fill:#4caf50
     style D2 fill:#f44336
     style D3 fill:#2196f3
-    style D4 fill:#ff9800
     style D6 fill:#00bcd4
     style D7 fill:#673ab7
 ```
@@ -376,14 +366,13 @@ sequenceDiagram
 
 ## 4. Daily Test Suite: Execution and Data Flow
 
-Shows the complete daily workflow with testing, vulnerability checks, and Docker build.
+Shows the daily test suite, vulnerability checks, and failure reporting.
 
 ```mermaid
 sequenceDiagram
     participant Schedule as GitHub Schedule
     participant WF as ci-full.yml
     participant CI as ci.yml
-    participant Docker as cd-voedger.yml
     participant Issue as create_issue.yml
     participant Tests as Test Results
 
@@ -408,18 +397,6 @@ sequenceDiagram
         Issue-->>WF: Issue Created
         deactivate Issue
     end
-
-    WF->>Docker: Build & Push Docker
-    activate Docker
-    Docker->>Docker: Checkout code
-    Docker->>Docker: Set up Go stable
-    Docker->>Docker: Configure git credentials
-    Docker->>Docker: go build ./cmd/voedger
-    Docker->>Docker: Login to Docker Hub
-    Docker->>Docker: Build image from Dockerfile
-    Docker->>Docker: Push as voedger:0.0.1-alpha
-    Docker-->>WF: ✓ Docker Image Pushed
-    deactivate Docker
 
     WF-->>Schedule: ✓ Daily Suite Complete
     deactivate WF
