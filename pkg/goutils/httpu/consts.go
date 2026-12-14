@@ -14,26 +14,27 @@ import (
 )
 
 const (
-	Authorization                                = "Authorization"
-	ContentType                                  = "Content-Type"
-	ContentLength                                = "Content-Length"
-	ContentDisposition                           = "Content-Disposition"
-	Accept                                       = "Accept"
-	Origin                                       = "Origin"
-	RetryAfter                                   = "Retry-After"
-	ContentType_ApplicationJSON                  = "application/json"
-	ContentType_ApplicationXBinary               = "application/x-binary"
-	ContentType_TextPlain                        = "text/plain"
-	ContentType_TextHTML                         = "text/html"
-	ContentType_TextEventStream                  = "text/event-stream"
-	ContentType_MultipartFormData                = "multipart/form-data"
-	BearerPrefix                                 = "Bearer "
-	WSAECONNRESET                  syscall.Errno = 10054
-	maxHTTPRequestTimeout                        = time.Hour
-	httpBaseRetryDelay                           = 20 * time.Millisecond
-	httpMaxRetryDelay                            = 1 * time.Second
-	localhostDynamic                             = "127.0.0.1:0"
-	defaultMaxRetryDuration                      = time.Minute
+	Authorization                                           = "Authorization"
+	ContentType                                             = "Content-Type"
+	ContentLength                                           = "Content-Length"
+	ContentDisposition                                      = "Content-Disposition"
+	Accept                                                  = "Accept"
+	Origin                                                  = "Origin"
+	RetryAfter                                              = "Retry-After"
+	ContentType_ApplicationJSON                             = "application/json"
+	ContentType_ApplicationXBinary                          = "application/x-binary"
+	ContentType_TextPlain                                   = "text/plain"
+	ContentType_TextHTML                                    = "text/html"
+	ContentType_TextEventStream                             = "text/event-stream"
+	ContentType_MultipartFormData                           = "multipart/form-data"
+	ContentType_ApplicationXWWWFormUrlEncoded               = "application/x-www-form-urlencoded"
+	BearerPrefix                                            = "Bearer "
+	WSAECONNRESET                             syscall.Errno = 10054
+	maxHTTPRequestTimeout                                   = time.Hour
+	httpBaseRetryDelay                                      = 20 * time.Millisecond
+	httpMaxRetryDelay                                       = 1 * time.Second
+	localhostDynamic                                        = "127.0.0.1:0"
+	defaultMaxRetryDuration                                 = time.Minute
 )
 
 var (
