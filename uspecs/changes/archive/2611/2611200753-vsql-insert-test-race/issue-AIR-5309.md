@@ -25,7 +25,7 @@
         /opt/hostedtoolcache/go/1.27.4/x64/src/runtime/panic.go:668 +0x53
     testing.(*T).Run.gowrap1()
         /opt/hostedtoolcache/go/1.27.4/x64/src/testing/testing.go:2260 +0x38
-  
+
   Previous read at 0x00000266f668 by goroutine 149:
     github.com/voedger/voedger/pkg/goutils/logger.logCtx()
         /home/runner/work/voedger/voedger/pkg/goutils/logger/loggerctx.go:61 +0x97
@@ -39,7 +39,7 @@
         /home/runner/work/voedger/voedger/pkg/pipeline/async.go:36 +0x357
     github.com/voedger/voedger/pkg/pipeline.NewAsyncPipeline.gowrap1()
         /home/runner/work/voedger/voedger/pkg/pipeline/async-pipeline-impl.go:56 +0x2e
-  
+
   Goroutine 114331 (running) created at:
     testing.(*T).Run()
         /opt/hostedtoolcache/go/1.27.4/x64/src/testing/testing.go:2260 +0xb12
@@ -49,7 +49,7 @@
         /opt/hostedtoolcache/go/1.27.4/x64/src/testing/testing.go:2195 +0x21c
     testing.(*T).Run.gowrap1()
         /opt/hostedtoolcache/go/1.27.4/x64/src/testing/testing.go:2260 +0x38
-  
+
   Goroutine 149 (running) created at:
     github.com/voedger/voedger/pkg/pipeline.NewAsyncPipeline()
         /home/runner/work/voedger/voedger/pkg/pipeline/async-pipeline-impl.go:56 +0xe46
