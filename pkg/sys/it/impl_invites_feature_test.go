@@ -946,9 +946,19 @@ func getInvitesFeatureSubjects(t *testing.T, f *invitesFeatureFixture, login str
 
 func requireInvitesFeatureMembership(t *testing.T, f *invitesFeatureFixture, login string, isActive bool) invitesFeatureSubject {
 	t.Helper()
-	subjects := getInvitesFeatureSubjects(t, f, login)
-	require.Len(t, subjects, 1)
-	require.Equal(t, isActive, subjects[0].isActive)
+	require := require.New(t)
+	// The invitation can reach Joined before its Subject appears in the collection.
+	var subjects []invitesFeatureSubject
+	deadline := it.TestDeadline()
+	for time.Now().Before(deadline) {
+		subjects = getInvitesFeatureSubjects(t, f, login)
+		if len(subjects) > 0 {
+			break
+		}
+		time.Sleep(min(awaitTime, time.Until(deadline)))
+	}
+	require.Lenf(subjects, 1, "membership for login %q", login)
+	require.Equal(isActive, subjects[0].isActive)
 	return subjects[0]
 }
 
