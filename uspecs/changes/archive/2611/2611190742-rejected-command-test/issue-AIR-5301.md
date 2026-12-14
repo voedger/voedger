@@ -68,5 +68,5 @@
   11/18 13:38:01.203: ===: [logger.SetLogLevelWithRestore.func1:39]: LogLevel restored to 3
   --- FAIL: TestRejectedCommandsDoNotRecoverOrWrite (0.01s)
   ```
-  
+
   </details>
