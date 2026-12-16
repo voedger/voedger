@@ -601,6 +601,7 @@ func TestRecoveryFromCheckpoints(t *testing.T) {
 			partitionID, err = vit.IAppPartitions.AppWorkspacePartitionID(appQName, workspace.WSID)
 			require.NoError(err)
 			vit.PostWS(workspace, "c.sys.CUD", cudBody1Doc)
+			waitForWorkspaceProjectorsBeforeRestart(t, require, vit)
 		}
 		require.NoError(vit.RestartVVM(it.WithAfterStop(func(storage it.RestartStorage) {
 			checkpointAppStorage := storage.AppStorage(t, istructs.AppQName_sys_vvm)
@@ -664,11 +665,7 @@ func TestRecoveryFromCheckpoints(t *testing.T) {
 		for _, ws := range workspaces {
 			vit.PostWS(ws, "c.sys.CUD", cudBody1Doc)
 		}
-		appStructs, err := vit.IAppStructsProvider.BuiltIn(istructs.AppQName_test1_app1)
-		require.NoError(err)
-		for partitionID := range istructs.NumAppPartitions(3) {
-			waitForActualizerFlush(t, appStructs, istructs.PartitionID(partitionID))
-		}
+		waitForWorkspaceProjectorsBeforeRestart(t, require, vit)
 
 		// Given the server has become ready
 		require.NoError(vit.RestartVVM())
@@ -1390,6 +1387,19 @@ func (f *recoveryCheckpointFixture) requirePLogTail(wlogOffset istructs.Offset) 
 func (f *recoveryCheckpointFixture) requireCheckpointLogs() {
 	f.t.Helper()
 	checkRecoveryCheckpointLogs(f.t, f.logs, f.scope, f.kind)
+}
+
+// A replayed workspace projector can trigger recovery in another partition before the first test request.
+func waitForWorkspaceProjectorsBeforeRestart(t *testing.T, require *require.Assertions, vit *it.VIT) {
+	t.Helper()
+	appQName := istructs.AppQName_test1_app1
+	appStructs, err := vit.IAppStructsProvider.BuiltIn(appQName)
+	require.NoError(err)
+	count, err := vit.IAppPartitions.AppPartsCount(appQName)
+	require.NoError(err)
+	for id := range count {
+		waitForActualizerFlush(t, appStructs, istructs.PartitionID(id))
+	}
 }
 
 // case: ws-creation projectors are done but the actualizer offset is not flushed yet
