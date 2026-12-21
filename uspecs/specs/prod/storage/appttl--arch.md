@@ -66,12 +66,48 @@ External components:
 
 - [cachedAppStorage: struct](../../../../pkg/istoragecache/impl.go)
   - LRU cache layer wrapping IAppStorage
-  - Caches TTLGet results, invalidates on Put/CompareAndSwap
+  - TTLGet reads the backend on every call, see [TTLGet and the cache](#ttlget-and-the-cache); the cache serves Get and GetBatch
+  - A write that fails or is refused removes its keys from the cache
   - Used by: ISysVvmStorage (as IAppStorage for sys/vvm)
 
 - [IAppStorage: interface](../../../../pkg/istorage/interface.go)
   - Storage backend interface
   - Used by: cachedAppStorage (underlying storage)
+
+### TTLGet and the cache
+
+TTLGet reads the backend each time. This is also necessary when only one VVM uses the storage.
+
+In one VVM, the value in the cache can be different from the value in the backend in the conditions that follow.
+
+#### Two write operations on one key at almost the same time
+
+Two CompareAndSwap operations change the same key at almost the same time. The first operation changes the value from a to b, and the second operation changes it from b to c. Each operation writes its value to the cache after the backend operation is complete. If the first operation stops for a short time before it writes to the cache, the cache receives c and then b. The backend contains c, but TTLGet from the cache gives b until the expiry time.
+
+If each successful operation removes the key from the cache and does not write its value, the cache does not keep b. But then a condition similar to the next condition also occurs with successful operations. TTLGet does not find the key in the backend. Then InsertIfNotExists writes the key to the backend and removes the key from the cache. Then TTLGet writes "not found" to the cache, and this result has no expiry time. To prevent this, the cache layer writes the value of a successful operation to the cache, and TTLGet does not replace this value with "not found".
+
+#### A read operation and a write operation with an error at the same time
+
+TTLGet does not find the key in the backend. Before TTLGet writes "not found" to the cache, a write operation for the same key starts. The backend writes the key, but the write operation gives an error, for example a timeout. Because of the error, the cache layer removes the key from the cache. Then TTLGet writes "not found" to the cache. The backend contains the key, but TTLGet from the cache gives "not found" and the cache keeps this result with no expiry time.
+
+The cache layer removes the key before TTLGet writes "not found" to the cache. A TTLGet that reads the backend before a write operation can write to the cache after all the steps of that write operation. If the cache layer removes the key at a different time, this condition continues to occur.
+
+#### Expiry time
+
+The cache layer calculates the expiry time of a value from the VVM clock, after the backend operation is complete. The backend calculates the expiry time from the time of the write operation, with the backend clock. Because of this, the expiry time in the cache is different from the expiry time in the backend. The difference is the time of the backend operation and the difference between the two clocks. TTLGet from the cache can give a value after its expiry time in the backend. TTLGet from the cache can also give "not found" for a value that the backend contains.
+
+#### More than one VVM
+
+If more than one VVM uses the storage, the write operations of the other VVMs do not change the cache of this VVM. Because of this, each value in the cache can be incorrect.
+
+#### A correct cache for TTLGet
+
+To keep TTLGet from the cache correct in these conditions, the cache layer must have these items:
+
+- A lock for each key during the backend operation, or a version for each key
+- The expiry time from the backend
+
+These items are not necessary when TTLGet reads the backend. Each TTLGet causes one read operation in the backend.
 
 ## Key data models
 

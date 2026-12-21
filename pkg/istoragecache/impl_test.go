@@ -474,7 +474,7 @@ func TestCacheMissingKeyVsEmptyValue(t *testing.T) {
 
 		data := make([]byte, 0, 100)
 
-		t.Run("missing key is always cached", func(t *testing.T) {
+		t.Run("missing key is read from the storage each time", func(t *testing.T) {
 			ttlGetCalls = 0
 			data = data[:0]
 
@@ -486,10 +486,10 @@ func TestCacheMissingKeyVsEmptyValue(t *testing.T) {
 			ok, err = storage.TTLGet([]byte("pk"), []byte("missing"), &data)
 			require.NoError(err)
 			require.False(ok)
-			require.Equal(1, ttlGetCalls, "should be taken from cache")
+			require.Equal(2, ttlGetCalls, "a missing key must not be cached")
 		})
 
-		t.Run("no Put() before - values not cached because no TTL info", func(t *testing.T) {
+		t.Run("no Put() before - values read from the storage each time", func(t *testing.T) {
 			t.Run("empty value", func(t *testing.T) {
 				ttlGetCalls = 0
 				data = data[:0]
@@ -504,7 +504,7 @@ func TestCacheMissingKeyVsEmptyValue(t *testing.T) {
 				require.NoError(err)
 				require.True(ok)
 				require.Empty(data)
-				require.Equal(2, ttlGetCalls, "not cached - no TTL info from storage")
+				require.Equal(2, ttlGetCalls, "a found value must not be cached")
 			})
 
 			t.Run("with data", func(t *testing.T) {
@@ -521,11 +521,11 @@ func TestCacheMissingKeyVsEmptyValue(t *testing.T) {
 				require.NoError(err)
 				require.True(ok)
 				require.Equal([]byte{1, 2, 3}, data)
-				require.Equal(2, ttlGetCalls, "not cached - no TTL info from storage")
+				require.Equal(2, ttlGetCalls, "a found value must not be cached")
 			})
 		})
 
-		t.Run("Put() before - values cached", func(t *testing.T) {
+		t.Run("Put() before - values read from the storage", func(t *testing.T) {
 			require.NoError(storage.Put([]byte("pk"), []byte("empty-with-put"), []byte{}))
 			require.NoError(storage.Put([]byte("pk"), []byte("data-with-put"), []byte{1, 2, 3}))
 
@@ -537,7 +537,7 @@ func TestCacheMissingKeyVsEmptyValue(t *testing.T) {
 				require.NoError(err)
 				require.True(ok)
 				require.Empty(data)
-				require.Equal(0, ttlGetCalls, "should be taken from cache")
+				require.Equal(1, ttlGetCalls, "the value cached by Put() must not be used")
 			})
 
 			t.Run("with data", func(t *testing.T) {
@@ -548,7 +548,7 @@ func TestCacheMissingKeyVsEmptyValue(t *testing.T) {
 				require.NoError(err)
 				require.True(ok)
 				require.Equal([]byte{1, 2, 3}, data)
-				require.Equal(0, ttlGetCalls, "should be taken from cache")
+				require.Equal(1, ttlGetCalls, "the value cached by Put() must not be used")
 			})
 		})
 	})
@@ -606,13 +606,249 @@ func TestRaceCondition_GetVsInsertIfNotExists(t *testing.T) {
 	require.Equal(value, data)
 }
 
+// The storage under the cache can hold a key that the cache does not know: another VVM writes it,
+// or a write through the cache is applied by the storage but returns an error
+func TestTTLGetReturnsWhatStorageHolds(t *testing.T) {
+	require := require.New(t)
+
+	t.Run("key written past the cache after a miss is found, also after refused writes through the cache", func(t *testing.T) {
+		memStorage := newMemStorage(require)
+		cached := newCacheOver(require, memStorage)
+		requireRead(require, cached.TTLGet, nil)
+
+		ok, err := memStorage.InsertIfNotExists(testPKey, testCCols, []byte("job-a"), testTTLSeconds)
+		require.NoError(err)
+		require.True(ok)
+		requireRead(require, cached.TTLGet, []byte("job-a"))
+
+		ok, err = cached.InsertIfNotExists(testPKey, testCCols, []byte("job-b"), testTTLSeconds)
+		require.NoError(err)
+		require.False(ok)
+		requireRead(require, cached.TTLGet, []byte("job-a"))
+
+		ok, err = cached.CompareAndSwap(testPKey, testCCols, []byte("job-b"), []byte("job-c"), testTTLSeconds)
+		require.NoError(err)
+		require.False(ok)
+		requireRead(require, cached.TTLGet, []byte("job-a"))
+	})
+
+	t.Run("key written by a write through the cache that returns an error is found", func(t *testing.T) {
+		cached := newCacheOver(require, writeThenFailStorage{newMemStorage(require)})
+		requireRead(require, cached.TTLGet, nil)
+
+		_, err := cached.InsertIfNotExists(testPKey, testCCols, []byte("job-a"), testTTLSeconds)
+		require.ErrorIs(err, errWriteThenFail)
+		requireRead(require, cached.TTLGet, []byte("job-a"))
+	})
+
+	t.Run("value written past the cache after a successful CompareAndSwap through the cache is found", func(t *testing.T) {
+		memStorage := newMemStorage(require)
+		cached := newCacheOver(require, memStorage)
+		ok, err := cached.InsertIfNotExists(testPKey, testCCols, []byte("job-a"), testTTLSeconds)
+		require.NoError(err)
+		require.True(ok)
+		ok, err = cached.CompareAndSwap(testPKey, testCCols, []byte("job-a"), []byte("job-b"), testTTLSeconds)
+		require.NoError(err)
+		require.True(ok)
+
+		// as by a concurrent write in this VVM whose cache update comes first, or by another VVM
+		ok, err = memStorage.CompareAndSwap(testPKey, testCCols, []byte("job-b"), []byte("job-c"), testTTLSeconds)
+		require.NoError(err)
+		require.True(ok)
+		requireRead(require, cached.TTLGet, []byte("job-c"))
+	})
+}
+
+func TestGetAfterFailedOrRefusedWrite(t *testing.T) {
+	require := require.New(t)
+
+	// The storage applies the write and then returns an error, so the state before the write, cached by Get, is stale
+	t.Run("write that returns an error", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			before []byte // nil: no key
+			write  func(storage istorage.IAppStorage) error
+			after  []byte // nil: no key
+		}{
+			{
+				name:   "Put",
+				before: []byte("old"),
+				write: func(storage istorage.IAppStorage) error {
+					return storage.Put(testPKey, testCCols, []byte("new"))
+				},
+				after: []byte("new"),
+			},
+			{
+				name:   "PutBatch",
+				before: []byte("old"),
+				write: func(storage istorage.IAppStorage) error {
+					return storage.PutBatch([]istorage.BatchItem{{PKey: testPKey, CCols: testCCols, Value: []byte("new")}})
+				},
+				after: []byte("new"),
+			},
+			{
+				name: "InsertIfNotExists",
+				write: func(storage istorage.IAppStorage) error {
+					_, err := storage.InsertIfNotExists(testPKey, testCCols, []byte("new"), 0)
+					return err
+				},
+				after: []byte("new"),
+			},
+			{
+				name:   "CompareAndSwap",
+				before: []byte("old"),
+				write: func(storage istorage.IAppStorage) error {
+					_, err := storage.CompareAndSwap(testPKey, testCCols, []byte("old"), []byte("new"), 0)
+					return err
+				},
+				after: []byte("new"),
+			},
+			{
+				name:   "CompareAndDelete",
+				before: []byte("old"),
+				write: func(storage istorage.IAppStorage) error {
+					_, err := storage.CompareAndDelete(testPKey, testCCols, []byte("old"))
+					return err
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				memStorage := newMemStorage(require)
+				if tc.before != nil {
+					require.NoError(memStorage.Put(testPKey, testCCols, tc.before))
+				}
+				cached := newCacheOver(require, writeThenFailStorage{memStorage})
+				requireRead(require, cached.Get, tc.before)
+
+				require.ErrorIs(tc.write(cached), errWriteThenFail)
+				requireRead(require, cached.Get, tc.after)
+			})
+		}
+	})
+
+	// The key is written past the cache after Get caches "not found", so the conditional write through the cache is refused
+	t.Run("refused conditional write", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			write func(storage istorage.IAppStorage) (ok bool, err error)
+		}{
+			{
+				name: "InsertIfNotExists",
+				write: func(storage istorage.IAppStorage) (bool, error) {
+					return storage.InsertIfNotExists(testPKey, testCCols, []byte("new"), 0)
+				},
+			},
+			{
+				name: "CompareAndSwap",
+				write: func(storage istorage.IAppStorage) (bool, error) {
+					return storage.CompareAndSwap(testPKey, testCCols, []byte("other"), []byte("new"), 0)
+				},
+			},
+			{
+				name: "CompareAndDelete",
+				write: func(storage istorage.IAppStorage) (bool, error) {
+					return storage.CompareAndDelete(testPKey, testCCols, []byte("other"))
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				memStorage := newMemStorage(require)
+				cached := newCacheOver(require, memStorage)
+				requireRead(require, cached.Get, nil)
+				require.NoError(memStorage.Put(testPKey, testCCols, []byte("stored")))
+
+				ok, err := tc.write(cached)
+				require.NoError(err)
+				require.False(ok)
+				requireRead(require, cached.Get, []byte("stored"))
+			})
+		}
+	})
+}
+
 func TestMakeKeys(t *testing.T) {
 	require := require.New(t)
 	require.Equal([]byte{1, 2, 3, 4, 5, 6}, makeKey([]byte{1, 2, 3}, []byte{4, 5, 6}))
 }
 
+var (
+	testPKey  = []byte("pk")
+	testCCols = []byte("cc")
+
+	errWriteThenFail = errors.New("write applied by the storage, then failed")
+)
+
+const testTTLSeconds = 3600
+
+func newMemStorage(require *require.Assertions) istorage.IAppStorage {
+	storage, err := istorageimpl.Provide(mem.Provide(testingu.MockTime)).AppStorage(istructs.AppQName_test1_app1)
+	require.NoError(err)
+	return storage
+}
+
+func newCacheOver(require *require.Assertions, storage istorage.IAppStorage) istorage.IAppStorage {
+	cached, err := Provide(testCacheSize, &testStorageProvider{storage: storage}, imetrics.Provide(), "vvm", testingu.MockTime).
+		AppStorage(istructs.AppQName_test1_app1)
+	require.NoError(err)
+	return cached
+}
+
+// requireRead checks that read finds the test key with the expected value, or does not find it if expected is nil
+func requireRead(require *require.Assertions, read func(pKey []byte, cCols []byte, data *[]byte) (bool, error), expected []byte) {
+	data := []byte{}
+	ok, err := read(testPKey, testCCols, &data)
+	require.NoError(err)
+	if expected == nil {
+		require.False(ok, "the key must not be found")
+		return
+	}
+	require.True(ok, "the key must be found")
+	require.Equal(expected, data)
+}
+
+// writeThenFailStorage applies each write to the wrapped storage and then returns errWriteThenFail,
+// as a storage whose answer to an applied write is lost, e.g. by a timeout
+type writeThenFailStorage struct {
+	istorage.IAppStorage
+}
+
+func (s writeThenFailStorage) Put(pKey []byte, cCols []byte, value []byte) error {
+	if err := s.IAppStorage.Put(pKey, cCols, value); err != nil {
+		return err
+	}
+	return errWriteThenFail
+}
+
+func (s writeThenFailStorage) PutBatch(items []istorage.BatchItem) error {
+	if err := s.IAppStorage.PutBatch(items); err != nil {
+		return err
+	}
+	return errWriteThenFail
+}
+
+func (s writeThenFailStorage) InsertIfNotExists(pKey []byte, cCols []byte, value []byte, ttlSeconds int) (bool, error) {
+	if _, err := s.IAppStorage.InsertIfNotExists(pKey, cCols, value, ttlSeconds); err != nil {
+		return false, err
+	}
+	return false, errWriteThenFail
+}
+
+func (s writeThenFailStorage) CompareAndSwap(pKey []byte, cCols []byte, oldValue, newValue []byte, ttlSeconds int) (bool, error) {
+	if _, err := s.IAppStorage.CompareAndSwap(pKey, cCols, oldValue, newValue, ttlSeconds); err != nil {
+		return false, err
+	}
+	return false, errWriteThenFail
+}
+
+func (s writeThenFailStorage) CompareAndDelete(pKey []byte, cCols []byte, expectedValue []byte) (bool, error) {
+	if _, err := s.IAppStorage.CompareAndDelete(pKey, cCols, expectedValue); err != nil {
+		return false, err
+	}
+	return false, errWriteThenFail
+}
+
 type testStorageProvider struct {
-	storage            *testStorage
+	storage            istorage.IAppStorage
 	appStorageGetError error
 }
 

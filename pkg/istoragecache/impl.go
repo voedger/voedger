@@ -132,23 +132,14 @@ func (s *cachedAppStorage) InsertIfNotExists(pKey []byte, cCols []byte, value []
 	}()
 
 	ok, err = s.storage.InsertIfNotExists(pKey, cCols, value, ttlSeconds)
-	if err != nil {
+	key := makeKey(pKey, cCols)
+	if err != nil || !ok {
+		s.deleteFromCache(key)
 		return false, err
 	}
 
-	if ok {
-		expireAt := int64(0)
-		if ttlSeconds > 0 {
-			expireAt = s.iTime.Now().Add(time.Duration(ttlSeconds) * time.Second).UnixMilli()
-		}
-
-		d := istorage.DataWithExpiration{Data: value, ExpireAt: expireAt}
-		s.cacheMu.Lock()
-		s.cache.Set(makeKey(pKey, cCols), d.ToBytes())
-		s.cacheMu.Unlock()
-	}
-
-	return ok, nil
+	s.setInCache(key, value, ttlSeconds)
+	return true, nil
 }
 
 //nolint:revive
@@ -159,23 +150,14 @@ func (s *cachedAppStorage) CompareAndSwap(pKey []byte, cCols []byte, oldValue, n
 	}()
 
 	ok, err = s.storage.CompareAndSwap(pKey, cCols, oldValue, newValue, ttlSeconds)
-	if err != nil {
+	key := makeKey(pKey, cCols)
+	if err != nil || !ok {
+		s.deleteFromCache(key)
 		return false, err
 	}
 
-	if ok {
-		expireAt := int64(0)
-		if ttlSeconds > 0 {
-			expireAt = s.iTime.Now().Add(time.Duration(ttlSeconds) * time.Second).UnixMilli()
-		}
-
-		d := istorage.DataWithExpiration{Data: newValue, ExpireAt: expireAt}
-		s.cacheMu.Lock()
-		s.cache.Set(makeKey(pKey, cCols), d.ToBytes())
-		s.cacheMu.Unlock()
-	}
-
-	return ok, nil
+	s.setInCache(key, newValue, ttlSeconds)
+	return true, nil
 }
 
 //nolint:revive
@@ -186,19 +168,19 @@ func (s *cachedAppStorage) CompareAndDelete(pKey []byte, cCols []byte, expectedV
 	}()
 
 	ok, err = s.storage.CompareAndDelete(pKey, cCols, expectedValue)
+	// deleted, refused, or failed: in each case the key must be read from the storage next time
+	s.deleteFromCache(makeKey(pKey, cCols))
 	if err != nil {
 		return false, err
-	}
-
-	if ok {
-		s.cacheMu.Lock()
-		s.cache.Del(makeKey(pKey, cCols))
-		s.cacheMu.Unlock()
 	}
 
 	return ok, nil
 }
 
+// TTLGet reads the storage on each call and does not use the cache: a cached TTL value cannot stay correct
+// under concurrent writes of one key in this VVM or writes of other VVMs,
+// see "TTLGet and the cache" in uspecs/specs/prod/storage/appttl--arch.md
+//
 //nolint:revive
 func (s *cachedAppStorage) TTLGet(pKey []byte, cCols []byte, data *[]byte) (ok bool, err error) {
 	start := time.Now()
@@ -206,40 +188,8 @@ func (s *cachedAppStorage) TTLGet(pKey []byte, cCols []byte, data *[]byte) (ok b
 		s.mTTLGetSeconds.Increase(time.Since(start).Seconds())
 	}()
 
-	var key = makeKey(pKey, cCols)
-
 	*data = (*data)[0:0]
-
-	s.cacheMu.Lock()
-	cachedData, isCached := s.cache.HasGet(*data, key)
-	if isCached {
-		if len(cachedData) == 0 {
-			s.cacheMu.Unlock()
-			return false, nil
-		}
-		d := istorage.ReadWithExpiration(cachedData)
-		if d.IsExpired(s.iTime.Now()) {
-			s.cache.Del(key)
-			s.cacheMu.Unlock()
-			return false, nil
-		}
-		s.cacheMu.Unlock()
-		*data = d.Data
-		return true, nil
-	}
-	s.cacheMu.Unlock()
-
-	ok, err = s.storage.TTLGet(pKey, cCols, data)
-	if err == nil && !ok {
-		s.cacheMu.Lock()
-		_, alreadyCached := s.cache.HasGet(nil, key)
-		if !alreadyCached {
-			s.cache.Set(key, nil)
-		}
-		s.cacheMu.Unlock()
-	}
-	// note: we do not have expiration info from the underlying storage so we do not cache it
-	return ok, err
+	return s.storage.TTLGet(pKey, cCols, data)
 }
 
 //nolint:revive
@@ -270,15 +220,14 @@ func (s *cachedAppStorage) Put(pKey []byte, cCols []byte, value []byte) (err err
 	}()
 	s.mPutTotal.Increase(1.0)
 	err = s.storage.Put(pKey, cCols, value)
-
-	if err == nil {
-		data := istorage.DataWithExpiration{Data: value}
-		s.cacheMu.Lock()
-		s.cache.Set(makeKey(pKey, cCols), data.ToBytes())
-		s.cacheMu.Unlock()
+	key := makeKey(pKey, cCols)
+	if err != nil {
+		s.deleteFromCache(key)
+		return err
 	}
 
-	return err
+	s.setInCache(key, value, 0)
+	return nil
 }
 
 func (s *cachedAppStorage) PutBatch(items []istorage.BatchItem) (err error) {
@@ -290,16 +239,39 @@ func (s *cachedAppStorage) PutBatch(items []istorage.BatchItem) (err error) {
 	s.mPutBatchItemsTotal.Increase(float64(len(items)))
 
 	err = s.storage.PutBatch(items)
-	if err == nil {
-		s.cacheMu.Lock()
+	if err != nil {
 		for _, i := range items {
-			data := istorage.DataWithExpiration{Data: i.Value}
-			s.cache.Set(makeKey(i.PKey, i.CCols), data.ToBytes())
+			s.deleteFromCache(makeKey(i.PKey, i.CCols))
 		}
-		s.cacheMu.Unlock()
+		return err
 	}
 
-	return err
+	for _, i := range items {
+		s.setInCache(makeKey(i.PKey, i.CCols), i.Value, 0)
+	}
+	return nil
+}
+
+// setInCache caches a value that a write stored; ttlSeconds == 0 means that the value does not expire
+func (s *cachedAppStorage) setInCache(key []byte, value []byte, ttlSeconds int) {
+	expireAt := int64(0)
+	if ttlSeconds > 0 {
+		expireAt = s.iTime.Now().Add(time.Duration(ttlSeconds) * time.Second).UnixMilli()
+	}
+
+	d := istorage.DataWithExpiration{Data: value, ExpireAt: expireAt}
+	s.cacheMu.Lock()
+	s.cache.Set(key, d.ToBytes())
+	s.cacheMu.Unlock()
+}
+
+// deleteFromCache makes the next read of the key go to the storage. Write methods call it when the cache
+// cannot know what the storage holds: a write that returned an error may still be applied, e.g. on a timeout,
+// and a refused write means that the storage holds a value that the cache does not know
+func (s *cachedAppStorage) deleteFromCache(key []byte) {
+	s.cacheMu.Lock()
+	s.cache.Del(key)
+	s.cacheMu.Unlock()
 }
 
 func (s *cachedAppStorage) Get(pKey []byte, cCols []byte, data *[]byte) (ok bool, err error) {
