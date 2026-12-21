@@ -20,6 +20,8 @@ import (
 	"github.com/voedger/voedger/pkg/goutils/jsonu"
 	"github.com/voedger/voedger/pkg/istructs"
 	"github.com/voedger/voedger/pkg/sys/invite"
+	"github.com/voedger/voedger/pkg/sys/sqlquery"
+	"github.com/voedger/voedger/pkg/sys/verifier"
 	it "github.com/voedger/voedger/pkg/vit"
 )
 
@@ -27,7 +29,7 @@ const awaitTime = 100 * time.Millisecond
 
 func InitiateEmailVerification(vit *it.VIT, prn *it.Principal, entity appdef.QName, field, email string, targetWSID istructs.WSID, opts ...httpu.ReqOptFunc) (token, code string) {
 	vit.T.Helper()
-	resp := vit.QueryApp(prn.AppQName, prn.ProfileWSID, "sys.InitiateEmailVerification", map[string]any{
+	resp := vit.QueryApp(prn.AppQName, prn.ProfileWSID, verifier.QNameQueryInitiateEmailVerification, map[string]any{
 		"Entity": entity, "Field": field, "Email": email, "TargetWSID": targetWSID,
 	}, opts...)
 	return resp.Result()["VerificationToken"].(string), captureVerificationCode(vit)
@@ -53,7 +55,7 @@ func WaitForIndexOffset(vit *it.VIT, ws *it.AppWorkspace, index appdef.QName, of
 
 	for time.Now().Before(deadline) {
 		resp := vit.WaitFor(func() *federation.FuncResponse {
-			return vit.QueryApp(ws.AppQName(), ws.WSID, "sys.SqlQuery", map[string]any{"Query": query}, httpu.WithAuthorizeBy(ws.Owner.Token))
+			return vit.QueryApp(ws.AppQName(), ws.WSID, sqlquery.QNameQrySqlQuery, map[string]any{"Query": query}, httpu.WithAuthorizeBy(ws.Owner.Token))
 		})
 
 		var row struct {

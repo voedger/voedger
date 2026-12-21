@@ -13,6 +13,8 @@ const (
 	field_Query  = "Query"
 )
 
+var QNameQrySqlQuery = appdef.NewQName(appdef.SysPackage, "SqlQuery")
+
 var (
 	plog    = appdef.NewQName(appdef.SysPackage, "plog")
 	plogDef = map[string]bool{

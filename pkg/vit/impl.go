@@ -44,6 +44,7 @@ import (
 	"github.com/voedger/voedger/pkg/state"
 	"github.com/voedger/voedger/pkg/sys/authnz"
 	"github.com/voedger/voedger/pkg/sys/invite"
+	"github.com/voedger/voedger/pkg/sys/sqlquery"
 	"github.com/voedger/voedger/pkg/sys/verifier"
 	vvmpkg "github.com/voedger/voedger/pkg/vvm"
 )
@@ -504,7 +505,7 @@ func (vit *VIT) SQLQueryRows(ws *AppWorkspace, sqlQuery string, fmtArgs ...any) 
 
 func (vit *VIT) sqlQueryRows(app appdef.AppQName, wsid istructs.WSID, token, query string) []map[string]any {
 	vit.T.Helper()
-	resp := vit.QueryApp(app, wsid, "sys.SqlQuery", map[string]any{"Query": query}, httpu.WithAuthorizeBy(token))
+	resp := vit.QueryApp(app, wsid, sqlquery.QNameQrySqlQuery, map[string]any{"Query": query}, httpu.WithAuthorizeBy(token))
 	res := make([]map[string]any, 0, len(resp.QPv2Response))
 	for _, row := range resp.QPv2Response {
 		var record map[string]any
@@ -636,9 +637,9 @@ func WorkspacePath(app appdef.AppQName, wsid istructs.WSID) string {
 }
 
 // QueryApp executes an APIv2 workspace query with JSON arguments.
-func (vit *VIT) QueryApp(app appdef.AppQName, wsid istructs.WSID, query string, args map[string]any, opts ...httpu.ReqOptFunc) *federation.FuncResponse {
+func (vit *VIT) QueryApp(app appdef.AppQName, wsid istructs.WSID, query appdef.QName, args map[string]any, opts ...httpu.ReqOptFunc) *federation.FuncResponse {
 	vit.T.Helper()
-	path := WorkspacePath(app, wsid) + "/queries/" + url.PathEscape(query)
+	path := WorkspacePath(app, wsid) + "/queries/" + url.PathEscape(query.String())
 	if args != nil {
 		data, err := json.Marshal(args)
 		require.NoError(vit.T, err)
