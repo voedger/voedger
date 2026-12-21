@@ -132,14 +132,23 @@ func (s *cachedAppStorage) InsertIfNotExists(pKey []byte, cCols []byte, value []
 	}()
 
 	ok, err = s.storage.InsertIfNotExists(pKey, cCols, value, ttlSeconds)
-	key := makeKey(pKey, cCols)
-	if err != nil || !ok {
-		s.deleteFromCache(key)
+	if err != nil {
 		return false, err
 	}
 
-	s.setInCache(key, value, ttlSeconds)
-	return true, nil
+	if ok {
+		expireAt := int64(0)
+		if ttlSeconds > 0 {
+			expireAt = s.iTime.Now().Add(time.Duration(ttlSeconds) * time.Second).UnixMilli()
+		}
+
+		d := istorage.DataWithExpiration{Data: value, ExpireAt: expireAt}
+		s.cacheMu.Lock()
+		s.cache.Set(makeKey(pKey, cCols), d.ToBytes())
+		s.cacheMu.Unlock()
+	}
+
+	return ok, nil
 }
 
 //nolint:revive
@@ -150,14 +159,23 @@ func (s *cachedAppStorage) CompareAndSwap(pKey []byte, cCols []byte, oldValue, n
 	}()
 
 	ok, err = s.storage.CompareAndSwap(pKey, cCols, oldValue, newValue, ttlSeconds)
-	key := makeKey(pKey, cCols)
-	if err != nil || !ok {
-		s.deleteFromCache(key)
+	if err != nil {
 		return false, err
 	}
 
-	s.setInCache(key, newValue, ttlSeconds)
-	return true, nil
+	if ok {
+		expireAt := int64(0)
+		if ttlSeconds > 0 {
+			expireAt = s.iTime.Now().Add(time.Duration(ttlSeconds) * time.Second).UnixMilli()
+		}
+
+		d := istorage.DataWithExpiration{Data: newValue, ExpireAt: expireAt}
+		s.cacheMu.Lock()
+		s.cache.Set(makeKey(pKey, cCols), d.ToBytes())
+		s.cacheMu.Unlock()
+	}
+
+	return ok, nil
 }
 
 //nolint:revive
@@ -168,10 +186,14 @@ func (s *cachedAppStorage) CompareAndDelete(pKey []byte, cCols []byte, expectedV
 	}()
 
 	ok, err = s.storage.CompareAndDelete(pKey, cCols, expectedValue)
-	// deleted, refused, or failed: in each case the key must be read from the storage next time
-	s.deleteFromCache(makeKey(pKey, cCols))
 	if err != nil {
 		return false, err
+	}
+
+	if ok {
+		s.cacheMu.Lock()
+		s.cache.Del(makeKey(pKey, cCols))
+		s.cacheMu.Unlock()
 	}
 
 	return ok, nil
@@ -220,14 +242,15 @@ func (s *cachedAppStorage) Put(pKey []byte, cCols []byte, value []byte) (err err
 	}()
 	s.mPutTotal.Increase(1.0)
 	err = s.storage.Put(pKey, cCols, value)
-	key := makeKey(pKey, cCols)
-	if err != nil {
-		s.deleteFromCache(key)
-		return err
+
+	if err == nil {
+		data := istorage.DataWithExpiration{Data: value}
+		s.cacheMu.Lock()
+		s.cache.Set(makeKey(pKey, cCols), data.ToBytes())
+		s.cacheMu.Unlock()
 	}
 
-	s.setInCache(key, value, 0)
-	return nil
+	return err
 }
 
 func (s *cachedAppStorage) PutBatch(items []istorage.BatchItem) (err error) {
@@ -239,39 +262,16 @@ func (s *cachedAppStorage) PutBatch(items []istorage.BatchItem) (err error) {
 	s.mPutBatchItemsTotal.Increase(float64(len(items)))
 
 	err = s.storage.PutBatch(items)
-	if err != nil {
+	if err == nil {
+		s.cacheMu.Lock()
 		for _, i := range items {
-			s.deleteFromCache(makeKey(i.PKey, i.CCols))
+			data := istorage.DataWithExpiration{Data: i.Value}
+			s.cache.Set(makeKey(i.PKey, i.CCols), data.ToBytes())
 		}
-		return err
+		s.cacheMu.Unlock()
 	}
 
-	for _, i := range items {
-		s.setInCache(makeKey(i.PKey, i.CCols), i.Value, 0)
-	}
-	return nil
-}
-
-// setInCache caches a value that a write stored; ttlSeconds == 0 means that the value does not expire
-func (s *cachedAppStorage) setInCache(key []byte, value []byte, ttlSeconds int) {
-	expireAt := int64(0)
-	if ttlSeconds > 0 {
-		expireAt = s.iTime.Now().Add(time.Duration(ttlSeconds) * time.Second).UnixMilli()
-	}
-
-	d := istorage.DataWithExpiration{Data: value, ExpireAt: expireAt}
-	s.cacheMu.Lock()
-	s.cache.Set(key, d.ToBytes())
-	s.cacheMu.Unlock()
-}
-
-// deleteFromCache makes the next read of the key go to the storage. Write methods call it when the cache
-// cannot know what the storage holds: a write that returned an error may still be applied, e.g. on a timeout,
-// and a refused write means that the storage holds a value that the cache does not know
-func (s *cachedAppStorage) deleteFromCache(key []byte) {
-	s.cacheMu.Lock()
-	s.cache.Del(key)
-	s.cacheMu.Unlock()
+	return err
 }
 
 func (s *cachedAppStorage) Get(pKey []byte, cCols []byte, data *[]byte) (ok bool, err error) {

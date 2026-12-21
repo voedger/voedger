@@ -67,7 +67,6 @@ External components:
 - [cachedAppStorage: struct](../../../../pkg/istoragecache/impl.go)
   - LRU cache layer wrapping IAppStorage
   - TTLGet reads the backend on every call, see [TTLGet and the cache](#ttlget-and-the-cache); the cache serves Get and GetBatch
-  - A write that fails or is refused removes its keys from the cache
   - Used by: ISysVvmStorage (as IAppStorage for sys/vvm)
 
 - [IAppStorage: interface](../../../../pkg/istorage/interface.go)
@@ -88,9 +87,9 @@ If each successful operation removes the key from the cache and does not write i
 
 #### A read operation and a write operation with an error at the same time
 
-TTLGet does not find the key in the backend. Before TTLGet writes "not found" to the cache, a write operation for the same key starts. The backend writes the key, but the write operation gives an error, for example a timeout. Because of the error, the cache layer removes the key from the cache. Then TTLGet writes "not found" to the cache. The backend contains the key, but TTLGet from the cache gives "not found" and the cache keeps this result with no expiry time.
+TTLGet does not find the key in the backend. Before TTLGet writes "not found" to the cache, a write operation for the same key starts. The backend writes the key, but the write operation gives an error, for example a timeout. The cache layer does not change the cache after an error. Then TTLGet writes "not found" to the cache. The backend contains the key, but TTLGet from the cache gives "not found" and the cache keeps this result with no expiry time.
 
-The cache layer removes the key before TTLGet writes "not found" to the cache. A TTLGet that reads the backend before a write operation can write to the cache after all the steps of that write operation. If the cache layer removes the key at a different time, this condition continues to occur.
+If the cache layer removes the key because of the error, it removes the key before TTLGet writes "not found" to the cache. A TTLGet that reads the backend before a write operation can write to the cache after all the steps of that write operation. Because of this, if the cache layer removes the key at a different time, this condition continues to occur.
 
 #### Expiry time
 
