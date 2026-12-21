@@ -13,7 +13,7 @@ const (
 	field_Query  = "Query"
 )
 
-var QNameQrySqlQuery = appdef.NewQName(appdef.SysPackage, "SqlQuery")
+var QNameQrySqlQuery = appdef.NewQName(appdef.SysPackage, "SqlQuery") //nolint:staticcheck,revive // Name matches the query name sys.SqlQuery
 
 var (
 	plog    = appdef.NewQName(appdef.SysPackage, "plog")
