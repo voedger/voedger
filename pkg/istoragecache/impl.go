@@ -199,6 +199,10 @@ func (s *cachedAppStorage) CompareAndDelete(pKey []byte, cCols []byte, expectedV
 	return ok, nil
 }
 
+// TTLGet reads the storage on each call and does not use the cache: a cached TTL value cannot stay correct
+// under concurrent writes of one key in this VVM or writes of other VVMs,
+// see "TTLGet and the cache" in uspecs/specs/prod/storage/appttl--arch.md
+//
 //nolint:revive
 func (s *cachedAppStorage) TTLGet(pKey []byte, cCols []byte, data *[]byte) (ok bool, err error) {
 	start := time.Now()
@@ -206,40 +210,8 @@ func (s *cachedAppStorage) TTLGet(pKey []byte, cCols []byte, data *[]byte) (ok b
 		s.mTTLGetSeconds.Increase(time.Since(start).Seconds())
 	}()
 
-	var key = makeKey(pKey, cCols)
-
 	*data = (*data)[0:0]
-
-	s.cacheMu.Lock()
-	cachedData, isCached := s.cache.HasGet(*data, key)
-	if isCached {
-		if len(cachedData) == 0 {
-			s.cacheMu.Unlock()
-			return false, nil
-		}
-		d := istorage.ReadWithExpiration(cachedData)
-		if d.IsExpired(s.iTime.Now()) {
-			s.cache.Del(key)
-			s.cacheMu.Unlock()
-			return false, nil
-		}
-		s.cacheMu.Unlock()
-		*data = d.Data
-		return true, nil
-	}
-	s.cacheMu.Unlock()
-
-	ok, err = s.storage.TTLGet(pKey, cCols, data)
-	if err == nil && !ok {
-		s.cacheMu.Lock()
-		_, alreadyCached := s.cache.HasGet(nil, key)
-		if !alreadyCached {
-			s.cache.Set(key, nil)
-		}
-		s.cacheMu.Unlock()
-	}
-	// note: we do not have expiration info from the underlying storage so we do not cache it
-	return ok, err
+	return s.storage.TTLGet(pKey, cCols, data)
 }
 
 //nolint:revive

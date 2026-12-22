@@ -338,6 +338,8 @@ func (s *implIAppStorage) getItem(pKey []byte, cCols []byte, getTTL bool) (*dyna
 	if getTTL {
 		params.ProjectionExpression = aws.String(sortKeyAttributeName + ", #v, #e")
 		params.ExpressionAttributeNames["#e"] = expireAtAttributeName
+		// GetItem is eventually consistent by default; a TTL record read must see every write that has returned
+		params.ConsistentRead = aws.Bool(true)
 	}
 
 	// making request to DynamoDB
