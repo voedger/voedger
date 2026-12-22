@@ -234,6 +234,33 @@ sequenceDiagram
 
 **DynamoDB**: Uses read-then-write pattern without conditional expressions. Has race window between GetItem and PutItem/DeleteItem. Not recommended for production with high concurrency.
 
+### DynamoDB read consistency
+
+TTLGet reads the backend each time, see [TTLGet and the cache](#ttlget-and-the-cache). Because of this, TTLGet must find the value of each successful write, also a write that the same VVM did a short time before.
+
+DynamoDB keeps each item in more than one replica. A write can be complete before each replica has it. A `GetItem` without `ConsistentRead` can read a replica that does not have the write yet. Then TTLGet gives the old value or "not found". A `GetItem` with `ConsistentRead` gives the result of each complete write, see [Read consistency](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html).
+
+```mermaid
+sequenceDiagram
+    participant VVM
+    participant Leader as DynamoDB leader replica
+    participant Other as DynamoDB other replica
+
+    VVM->>Leader: CompareAndSwap(key, "A", "B")<br/>write key = "B"
+    Leader-->>VVM: done
+    Note over VVM: ok=true
+    Note over Other: Does not have "B" yet
+    alt GetItem without ConsistentRead
+        VVM->>Other: TTLGet(key)<br/>GetItem
+        Other-->>VVM: "A"
+        Note over VVM: TTLGet gives the old value
+    else GetItem with ConsistentRead
+        VVM->>Leader: TTLGet(key)<br/>GetItem, ConsistentRead
+        Leader-->>VVM: "B"
+        Note over VVM: TTLGet gives the value of the last write
+    end
+```
+
 ### TTL handling
 
 | Backend          | TTL Mechanism                     | Cleanup                            |
