@@ -1413,3 +1413,72 @@ func getSystemToken(appTokens istructs.IAppTokens) string {
 	}
 	return token
 }
+
+func TestAuthnResultAvailableInQuery(t *testing.T) {
+	require := require.New(t)
+	query := appdef.NewQName(pkgBo, "IdentityProbe")
+	resultType := appdef.NewQName(pkgBo, "IdentityResult")
+	type observation struct {
+		login   string
+		kind    int32
+		profile int64
+		token   string
+	}
+	observed := make(chan observation, 1)
+	appParts, cleanup, _, resources := deployTestAppWithSecretToken(require, func(_ appdef.IAppDefBuilder, wsb appdef.IWorkspaceBuilder) {
+		wsb.AddObject(resultType).AddField("login", appdef.DataKind_string, true)
+		wsb.AddQuery(query).SetResult(resultType)
+		wsb.Grant([]appdef.OperationKind{appdef.OperationKind_Execute}, filter.QNames(query), nil, iauthnz.QNameRoleWorkspaceOwner)
+	}, func(cfg *istructsmem.AppConfigType) {
+		cfg.Resources.Add(istructsmem.NewQueryFunction(query, func(_ context.Context, args istructs.ExecQueryArgs, _ istructs.ExecQueryCallback) error {
+			key, err := args.State.KeyBuilder(sys.Storage_RequestSubject, appdef.NullQName)
+			if err != nil {
+				return err
+			}
+			value, err := args.State.MustExist(key)
+			if err != nil {
+				return err
+			}
+			observed <- observation{login: value.AsString(sys.Storage_RequestSubject_Field_Name), kind: value.AsInt32(sys.Storage_RequestSubject_Field_Kind),
+				profile: value.AsInt64(sys.Storage_RequestSubject_Field_ProfileWSID), token: value.AsString(sys.Storage_RequestSubject_Field_Token)}
+			return nil
+		}))
+	})
+	defer cleanup()
+	expected := iauthnz.AuthnResult{
+		PrincipalPayload: payloads.PrincipalPayload{SubjectKind: istructs.SubjectKind_User, Login: "canonical", ProfileWSID: 42},
+		Principals:       []iauthnz.Principal{{Kind: iauthnz.PrincipalKind_Role, QName: iauthnz.QNameRoleWorkspaceOwner}},
+	}
+	authn := queryResultAuthenticator(func(iauthnz.AuthnRequest) (iauthnz.AuthnResult, error) {
+		return expected, nil
+	})
+	channel := make(iprocbus.ServiceChannel)
+	service := ProvideServiceFactory()(channel, appParts, 3, imetrics.Provide(), "vvm", authn, itokensjwt.TestTokensJWT(), nil, resources, isecretsimpl.TestSecretReader, state.StateOpts{}, nil)
+	ctx, cancel := context.WithCancel(t.Context())
+	var wg sync.WaitGroup
+	wg.Go(func() { service.Run(ctx) })
+	defer func() { cancel(); wg.Wait() }()
+	const token = "original-token"
+	requestSender := bus.NewIRequestSender(testingu.MockTime, func(requestCtx context.Context, _ bus.Request, responder bus.IResponder) {
+		channel <- NewQueryMessage(requestCtx, appName, partID, wsID, responder, []byte(`{"args":{},"elements":[{"fields":["login"]}]}`), query, "host", token)
+	})
+	rows, meta, responseErr, err := requestSender.SendRequest(ctx, bus.Request{})
+	require.NoError(err)
+	for range rows {
+	}
+	require.Equal(http.StatusOK, meta.StatusCode)
+	require.NoError(*responseErr)
+	require.Len(observed, 1)
+	// RequestSubject must expose the authenticated identity independently of the request Workspace
+	actual := <-observed
+	require.Equal(expected.PrincipalPayload.Login, actual.login)
+	require.Equal(int32(expected.PrincipalPayload.SubjectKind), actual.kind)
+	require.Equal(int64(expected.PrincipalPayload.ProfileWSID), actual.profile)
+	require.Equal(token, actual.token)
+}
+
+type queryResultAuthenticator func(iauthnz.AuthnRequest) (iauthnz.AuthnResult, error)
+
+func (f queryResultAuthenticator) Authenticate(_ context.Context, _ istructs.IAppStructs, _ istructs.IAppTokens, req iauthnz.AuthnRequest) (iauthnz.AuthnResult, error) {
+	return f(req)
+}
