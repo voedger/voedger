@@ -276,9 +276,10 @@ func checkWhereIntegers[T int32 | int64](t *testing.T, cases []whereIntegersCase
 	}
 }
 
-// whereIn returns the where value of the $in constraint with the given elements
+// whereIn returns the where value of the $in constraint with the given elements, as the where parameter decodes it:
+// a non-nil list even when there are no elements
 func whereIn(elements ...any) map[string]any {
-	return map[string]any{"$in": elements}
+	return map[string]any{"$in": append([]any{}, elements...)}
 }
 
 func Test_getAsIntegers(t *testing.T) {
@@ -287,7 +288,8 @@ func Test_getAsIntegers(t *testing.T) {
 		checkWhereIntegers(t, []whereIntegersCase[int64]{
 			{name: "single number gives one value", value: json.Number("42"), expected: []int64{42}},
 			{name: "$in list gives all its values", value: whereIn(json.Number("1"), json.Number("2")), expected: []int64{1, 2}},
-			{name: "absent field gives no values"},
+			{name: "absent field gives nil, which means no constraint"},
+			{name: "empty $in list gives an empty list, which matches no rows", value: whereIn(), expected: []int64{}},
 			{name: "value above the int32 range is accepted", value: json.Number("140737488486399"), expected: []int64{140737488486399}},
 			{name: "value above the int64 range is rejected", value: json.Number("9223372036854775808"), err: strconv.ErrRange},
 			{name: "non-number value is rejected", value: "42", err: errUnsupportedType},
@@ -301,6 +303,16 @@ func Test_getAsIntegers(t *testing.T) {
 			{name: "value above the int32 range is rejected", value: json.Number("140737488486399"), err: coreutils.ErrNumberOverflow},
 		})
 	})
+}
+
+func Test_getAsString_EmptyInGivesEmptyList(t *testing.T) {
+	require := require.New(t)
+
+	actual, err := Where{"Fld": whereIn()}.getAsString("Fld")
+
+	// an empty list, not nil, so that the filter and the read key match no rows instead of ignoring the field
+	require.NoError(err)
+	require.Equal([]string{}, actual)
 }
 
 func Test_splitPath(t *testing.T) {

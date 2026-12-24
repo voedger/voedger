@@ -197,6 +197,11 @@ func TestQueryProcessor2_Views(t *testing.T) {
 			{"Day":5,"Month":4,"StringValue":"2023-04-05","Year":2023,"offs":%[1]d,"sys.QName":"app1pkg.DailyIdxInt64"}
 		]}`, expectedOffset), resp.Body)
 	})
+	t.Run("Read by int64 PK with an empty in on an int64 CC returns no rows", func(t *testing.T) {
+		// an empty $in matches no values, it must not be ignored like an absent field
+		resp := vit.GET(fmt.Sprintf(`api/v2/apps/test1/app1/workspaces/%d/views/%s?where={"Year":2023,"Day":{"$in":[]}}`, ws.WSID, it.QNameApp1_ViewDailyIdxInt64), httpu.WithAuthorizeBy(ws.Owner.Token))
+		require.JSONEq(`{"results":[]}`, resp.Body)
+	})
 	t.Run("Read without order", func(t *testing.T) {
 		resp := vit.GET(fmt.Sprintf(`api/v2/apps/test1/app1/workspaces/%d/views/%s?where={"Year":{"$in":[2021,2022,2023,2024,2025]},"Month":1,"Day":2}`, ws.WSID, it.QNameApp1_ViewDailyIdx), httpu.WithAuthorizeBy(ws.Owner.Token))
 		require.JSONEq(fmt.Sprintf(`{"results":[

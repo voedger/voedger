@@ -49,6 +49,7 @@ Decisions:
 - Apply the int32 rule to int64 key fields when building the read key. A value present in `where` goes into the key. An absent value ends the key prefix, and the row filter applies the constraints on later key fields
 - Add int64 support to the row filter that the view and query handlers share, so that `where` on int64 fields of query results (GET /queries) also takes effect
 - Answer an int64 `where` value that is not a number or is out of range with the same error as an invalid int32 value. Before, such a value was silently ignored
+- Treat an empty `$in` list as a constraint that matches no rows, not as an absent field, for int32, int64 and string fields. Before, it was ignored, so a request returned all the rows of the key prefix
 - Verify the read key and the row filter through GET /views integration tests on a new test-app view with int64 key fields. The existing `DailyIdx` projector fills it, in the same way as `DailyIdxSmall`
 - Verify int64 value parsing with unit tests, including values above the int32 range, because the test-app key values are small
 
@@ -83,9 +84,11 @@ References:
   - cover: `int64` value above the `int32` range, such as `140737488486399`, accepted for `int64` and rejected with `coreutils.ErrNumberOverflow` for `int32`
   - cover: value above the `int64` range rejected with `strconv.ErrRange`, which the cast error of `coreutils.ClarifyJSONNumber` wraps
   - cover: non-number value and non-number `$in` element, both rejected with `errUnsupportedType`
+  - cover: empty `$in` list gives an empty, non-nil list for `int64` values and for string values, unlike an absent field
 - [x] update: [it/impl_qpv2_test.go](../../../../../pkg/sys/it/impl_qpv2_test.go)
   - add to `TestQueryProcessor2_Views`: subtest where `DailyIdxInt64` with `where={"Year":2023,"Month":{"$in":[2,4]},"Day":{"$in":[3,5]}}` returns only the rows for 2023-02-03, 2023-02-05, 2023-04-03 and 2023-04-05
   - add to `TestQueryProcessor2_Views`: subtest where `DailyIdxInt64` with `where={"Year":2023,"Day":{"$in":[3,5]}}` (no `Month`) returns only the 8 rows for days 3 and 5 of January to April 2023, not all 16 rows of 2023
+  - add to `TestQueryProcessor2_Views`: subtest where `DailyIdxInt64` with `where={"Year":2023,"Day":{"$in":[]}}` returns no rows
 
 ### Test application
 
@@ -103,6 +106,7 @@ References:
   - replace: `Where.getAsInt32` with one generic parser for `int32` and `int64` values, single and `$in`, based on `coreutils.ClarifyJSONNumber`
   - fix: return `errUnsupportedType` for a non-number `$in` element, instead of the panic from the unchecked `json.Number` type assertion
   - add: `Int64` value sets to `filter`, filled by `newFilter` for `DataKind_int64` fields and checked by `filter.DoAsync` through `AsInt64`
+  - fix: return an empty, non-nil list for an empty `$in` from the integer and string parsers, and keep an empty allowed-value set for it in `filter`, so that the read key and the filter match no rows
 - [x] update: [query2/impl_view_handler.go](../../../../../pkg/processors/query2/impl_view_handler.go)
   - add: `DataKind_int64` case to `getKeys` that reads values through the shared parser and, like `int32`, ends the key prefix when the field is absent from `where`
   - add: `int64` case to the loop that fills the key builders, through `PutInt64`

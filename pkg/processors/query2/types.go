@@ -414,16 +414,17 @@ func newFilter(qw *queryWork, fields []appdef.IField) (o pipeline.IAsyncOperator
 	return f, nil
 }
 
-// addAllowedValues adds vv to the values that the filter allows for the field
+// addAllowedValues sets vv as the values that the filter allows for the field.
+// A nil vv means that the field is absent from where and is not filtered; an empty vv allows no values
 func addAllowedValues[T comparable](allowedValues map[string]map[T]bool, fieldName string, vv []T) {
+	if vv == nil {
+		return
+	}
+	values := make(map[T]bool, len(vv))
 	for _, v := range vv {
-		values, ok := allowedValues[fieldName]
-		if !ok {
-			values = make(map[T]bool)
-			allowedValues[fieldName] = values
-		}
 		values[v] = true
 	}
+	allowedValues[fieldName] = values
 }
 
 func (f filter) DoAsync(_ context.Context, work pipeline.IWorkpiece) (outWork pipeline.IWorkpiece, err error) {
@@ -447,7 +448,8 @@ func (f filter) DoAsync(_ context.Context, work pipeline.IWorkpiece) (outWork pi
 
 type Where map[string]interface{}
 
-// getAsIntegers returns the values of the integer field k from where: one value, the values of $in, or nil if k is absent
+// getAsIntegers returns the values of the integer field k from where: one value, the values of $in, or nil if k is absent.
+// An empty $in gives an empty, non-nil list, which matches no rows
 func getAsIntegers[T int32 | int64](w Where, k string) (vv []T, err error) {
 	switch v := w[k].(type) {
 	case json.Number:
@@ -465,6 +467,7 @@ func getAsIntegers[T int32 | int64](w Where, k string) (vv []T, err error) {
 		if !ok {
 			return nil, errUnexpectedParams
 		}
+		vv = make([]T, 0, len(params))
 		for _, param := range params {
 			number, ok := param.(json.Number)
 			if !ok {
@@ -496,6 +499,7 @@ func (w Where) getAsString(k string) (vv []string, err error) {
 		if !ok {
 			return nil, errUnexpectedParams
 		}
+		vv = make([]string, 0, len(params)) // an empty $in matches no rows, so it must not look like an absent field
 		for _, param := range params {
 			vv = append(vv, param.(string))
 		}
