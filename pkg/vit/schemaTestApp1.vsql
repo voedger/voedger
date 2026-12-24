@@ -873,6 +873,7 @@ ALTERABLE WORKSPACE test_wsWS (
 
 	GRANT EXECUTE ON QUERY sys.Collection TO SpecialAPITokenRole;
 	GRANT SELECT ON TABLE articles TO SpecialAPITokenRole;
+	GRANT EXECUTE ON QUERY sys.EnrichPrincipalToken TO SpecialAPITokenRole;
 
 
 	GRANT SELECT, INSERT, UPDATE, ACTIVATE, DEACTIVATE ON ALL TABLES WITH TAG WorkspaceOwnerTableTag TO sys.WorkspaceOwner;

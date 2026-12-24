@@ -80,7 +80,7 @@ func docsAuthorizeResult(_ context.Context, qw *queryWork) (err error) {
 	}
 	// TODO: what to do with included objects?
 	// TODO: temporary solution. To be eliminated after implementing ACL in VSQL for Air
-	oldACLOk := oldacl.IsOperationAllowed(appdef.OperationKind_Select, qw.resultType.QName(), requestedFields, oldacl.EnrichPrincipals(qw.principals, qw.msg.WSID()))
+	oldACLOk := oldacl.IsOperationAllowed(appdef.OperationKind_Select, qw.resultType.QName(), requestedFields, oldacl.EnrichPrincipals(qw.authnResult.Principals), qw.authnResult.PrincipalPayload)
 	newACLOk := true
 	newACLCalculated := true
 	if newACLOk, err = qw.appPart.IsOperationAllowed(ws, appdef.OperationKind_Select, qw.resultType.QName(), requestedFields, qw.roles); err != nil {

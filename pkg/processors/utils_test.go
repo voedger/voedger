@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/mock"
+	payloads "github.com/voedger/voedger/pkg/itokens-payloads"
+
 	"github.com/stretchr/testify/require"
 
 	"github.com/voedger/voedger/pkg/appdef"
@@ -19,6 +21,7 @@ import (
 	"github.com/voedger/voedger/pkg/appdef/filter"
 	"github.com/voedger/voedger/pkg/coreutils"
 	"github.com/voedger/voedger/pkg/goutils/logger"
+	"github.com/voedger/voedger/pkg/iauthnz"
 	"github.com/voedger/voedger/pkg/istructs"
 )
 
@@ -168,3 +171,34 @@ func TestRetryAfterSecondsOnLimitExceeded(t *testing.T) {
 		require.Equal(3600, RetryAfterSecondsOnLimitExceeded(app, limit))
 	})
 }
+
+func TestAnonymousOnlyAuthenticationResult(t *testing.T) {
+	require := require.New(t)
+	adb := builder.New()
+	adb.AddPackage("test", "test.com/test")
+	workspace := appdef.NewQName("test", "workspace")
+	command := appdef.NewQName("test", "anonymous")
+	other := appdef.NewQName("test", "other")
+	wsb := adb.AddWorkspace(workspace)
+	wsb.AddCommand(command)
+	wsb.AddCommand(other)
+	wsb.AddRole(iauthnz.QNameRoleAnonymous)
+	wsb.Grant([]appdef.OperationKind{appdef.OperationKind_Execute}, filter.QNames(command), nil, iauthnz.QNameRoleAnonymous)
+	app := adb.MustBuild()
+	setter := &authnResultSetter{result: iauthnz.AuthnResult{
+		PrincipalPayload: payloads.PrincipalPayload{SubjectKind: istructs.SubjectKind_User, Login: "previous", ProfileWSID: 42},
+		Principals:       []iauthnz.Principal{{Kind: iauthnz.PrincipalKind_Role, QName: iauthnz.QNameRoleSystem}},
+	}}
+	// Anonymous-only execution replaces every part of the previous authenticated identity
+	require.True(SetPrincipalsForAnonymousOnlyFunc(app, command, setter))
+	require.Equal([]iauthnz.Principal{{Kind: iauthnz.PrincipalKind_Role, QName: iauthnz.QNameRoleAnonymous}}, setter.result.Principals)
+	require.Equal(payloads.PrincipalPayload{SubjectKind: istructs.SubjectKind_User, Login: istructs.SysGuestLogin, ProfileWSID: istructs.GuestWSID}, setter.result.PrincipalPayload)
+	// Other functions must leave the existing result untouched for ordinary authentication
+	expected := setter.result
+	require.False(SetPrincipalsForAnonymousOnlyFunc(app, other, setter))
+	require.Equal(expected, setter.result)
+}
+
+type authnResultSetter struct{ result iauthnz.AuthnResult }
+
+func (s *authnResultSetter) SetAuthnResult(result iauthnz.AuthnResult) { s.result = result }
