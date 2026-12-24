@@ -77,12 +77,6 @@ func viewRowsProcessor(ctx context.Context, qw *queryWork) (err error) {
 		return err
 	}
 	oo := make([]*pipeline.WiredOperator, 0)
-	if len(qw.queryParams.Constraints.Include) != 0 {
-		oo = append(oo, pipeline.WireAsyncOperator("Include", newInclude(qw, false)))
-	}
-	if len(qw.queryParams.Constraints.Order) != 0 || qw.queryParams.Constraints.Skip > 0 || qw.queryParams.Constraints.Limit > 0 {
-		oo = append(oo, pipeline.WireAsyncOperator("Aggregator", newAggregator(qw.queryParams)))
-	}
 	fields := make([]appdef.IField, 0, 2)
 	fields = append(fields, qw.appStructs.AppDef().Type(qw.iView.QName()).(appdef.IView).Key().ClustCols().Fields()...)
 	fields = append(fields, qw.appStructs.AppDef().Type(qw.iView.QName()).(appdef.IView).Value().Fields()...)
@@ -91,7 +85,14 @@ func viewRowsProcessor(ctx context.Context, qw *queryWork) (err error) {
 		return err
 	}
 	if o != nil {
+		// filter first, so that Aggregator applies skip and limit to the matching rows only
 		oo = append(oo, pipeline.WireAsyncOperator("Filter", o))
+	}
+	if len(qw.queryParams.Constraints.Include) != 0 {
+		oo = append(oo, pipeline.WireAsyncOperator("Include", newInclude(qw, false)))
+	}
+	if len(qw.queryParams.Constraints.Order) != 0 || qw.queryParams.Constraints.Skip > 0 || qw.queryParams.Constraints.Limit > 0 {
+		oo = append(oo, pipeline.WireAsyncOperator("Aggregator", newAggregator(qw.queryParams)))
 	}
 	if len(qw.queryParams.Constraints.Keys) != 0 {
 		oo = append(oo, pipeline.WireAsyncOperator("Keys", newKeys(qw.queryParams.Constraints.Keys)))

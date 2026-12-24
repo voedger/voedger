@@ -50,6 +50,7 @@ Decisions:
 - Add int64 support to the row filter that the view and query handlers share, so that `where` on int64 fields of query results (GET /queries) also takes effect
 - Answer an int64 `where` value that is not a number or is out of range with the same error as an invalid int32 value. Before, such a value was silently ignored
 - Treat an empty `$in` list as a constraint that matches no rows, not as an absent field, for int32, int64 and string fields. Before, it was ignored, so a request returned all the rows of the key prefix
+- Run the row filter before the include and aggregation stages in the view and query pipelines, so that `skip` and `limit` apply to the matching rows only. Before, the filter ran after `skip` and `limit` for all data kinds, so a page could lose its matching rows
 - Verify the read key and the row filter through GET /views integration tests on a new test-app view with int64 key fields. The existing `DailyIdx` projector fills it, in the same way as `DailyIdxSmall`
 - Verify int64 value parsing with unit tests, including values above the int32 range, because the test-app key values are small
 
@@ -89,6 +90,8 @@ References:
   - add to `TestQueryProcessor2_Views`: subtest where `DailyIdxInt64` with `where={"Year":2023,"Month":{"$in":[2,4]},"Day":{"$in":[3,5]}}` returns only the rows for 2023-02-03, 2023-02-05, 2023-04-03 and 2023-04-05
   - add to `TestQueryProcessor2_Views`: subtest where `DailyIdxInt64` with `where={"Year":2023,"Day":{"$in":[3,5]}}` (no `Month`) returns only the 8 rows for days 3 and 5 of January to April 2023, not all 16 rows of 2023
   - add to `TestQueryProcessor2_Views`: subtest where `DailyIdxInt64` with `where={"Year":2023,"Day":{"$in":[]}}` returns no rows
+  - add to `TestQueryProcessor2_Views`: subtest where `DailyIdxInt64` with `where={"Year":2023,"Day":5}&skip=1&limit=2` returns the rows for 2023-02-05 and 2023-03-05
+  - add to `TestQueryProcessor2_Queries`: subtest where `QryDailyIdx` with `args={"Year":2023}&where={"Day":5}&skip=1&limit=2` returns the results for 2023-02-05 and 2023-03-05
 
 ### Test application
 
@@ -110,3 +113,6 @@ References:
 - [x] update: [query2/impl_view_handler.go](../../../../../pkg/processors/query2/impl_view_handler.go)
   - add: `DataKind_int64` case to `getKeys` that reads values through the shared parser and, like `int32`, ends the key prefix when the field is absent from `where`
   - add: `int64` case to the loop that fills the key builders, through `PutInt64`
+  - move: `Filter` before `Include` and `Aggregator` in `viewRowsProcessor`
+- [x] update: [query2/impl_query_handler.go](../../../../../pkg/processors/query2/impl_query_handler.go)
+  - move: `Filter` before `Include` and `Aggregator` in `queryRowsProcessor`
