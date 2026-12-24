@@ -174,6 +174,29 @@ func TestQueryProcessor2_Views(t *testing.T) {
 			{"Day":5,"Month":4,"StringValue":"2023-04-05","Year":2023,"offs":%[1]d,"sys.QName":"app1pkg.DailyIdx"}
 		]}`, expectedOffset), resp.Body)
 	})
+	t.Run("Read by int64 PK and CC with in", func(t *testing.T) {
+		resp := vit.GET(fmt.Sprintf(`api/v2/apps/test1/app1/workspaces/%d/views/%s?where={"Year":2023,"Month":{"$in":[2,4]},"Day":{"$in":[3,5]}}`, ws.WSID, it.QNameApp1_ViewDailyIdxInt64), httpu.WithAuthorizeBy(ws.Owner.Token))
+		require.JSONEq(fmt.Sprintf(`{"results":[
+			{"Day":3,"Month":2,"StringValue":"2023-02-03","Year":2023,"offs":%[1]d,"sys.QName":"app1pkg.DailyIdxInt64"},
+			{"Day":5,"Month":2,"StringValue":"2023-02-05","Year":2023,"offs":%[1]d,"sys.QName":"app1pkg.DailyIdxInt64"},
+			{"Day":3,"Month":4,"StringValue":"2023-04-03","Year":2023,"offs":%[1]d,"sys.QName":"app1pkg.DailyIdxInt64"},
+			{"Day":5,"Month":4,"StringValue":"2023-04-05","Year":2023,"offs":%[1]d,"sys.QName":"app1pkg.DailyIdxInt64"}
+		]}`, expectedOffset), resp.Body)
+	})
+	t.Run("Read by int64 PK and filter by int64 CC after an absent CC", func(t *testing.T) {
+		// Month is absent, so the read key has Year only and the row filter must apply Day
+		resp := vit.GET(fmt.Sprintf(`api/v2/apps/test1/app1/workspaces/%d/views/%s?where={"Year":2023,"Day":{"$in":[3,5]}}`, ws.WSID, it.QNameApp1_ViewDailyIdxInt64), httpu.WithAuthorizeBy(ws.Owner.Token))
+		require.JSONEq(fmt.Sprintf(`{"results":[
+			{"Day":3,"Month":1,"StringValue":"2023-01-03","Year":2023,"offs":%[1]d,"sys.QName":"app1pkg.DailyIdxInt64"},
+			{"Day":5,"Month":1,"StringValue":"2023-01-05","Year":2023,"offs":%[1]d,"sys.QName":"app1pkg.DailyIdxInt64"},
+			{"Day":3,"Month":2,"StringValue":"2023-02-03","Year":2023,"offs":%[1]d,"sys.QName":"app1pkg.DailyIdxInt64"},
+			{"Day":5,"Month":2,"StringValue":"2023-02-05","Year":2023,"offs":%[1]d,"sys.QName":"app1pkg.DailyIdxInt64"},
+			{"Day":3,"Month":3,"StringValue":"2023-03-03","Year":2023,"offs":%[1]d,"sys.QName":"app1pkg.DailyIdxInt64"},
+			{"Day":5,"Month":3,"StringValue":"2023-03-05","Year":2023,"offs":%[1]d,"sys.QName":"app1pkg.DailyIdxInt64"},
+			{"Day":3,"Month":4,"StringValue":"2023-04-03","Year":2023,"offs":%[1]d,"sys.QName":"app1pkg.DailyIdxInt64"},
+			{"Day":5,"Month":4,"StringValue":"2023-04-05","Year":2023,"offs":%[1]d,"sys.QName":"app1pkg.DailyIdxInt64"}
+		]}`, expectedOffset), resp.Body)
+	})
 	t.Run("Read without order", func(t *testing.T) {
 		resp := vit.GET(fmt.Sprintf(`api/v2/apps/test1/app1/workspaces/%d/views/%s?where={"Year":{"$in":[2021,2022,2023,2024,2025]},"Month":1,"Day":2}`, ws.WSID, it.QNameApp1_ViewDailyIdx), httpu.WithAuthorizeBy(ws.Owner.Token))
 		require.JSONEq(fmt.Sprintf(`{"results":[

@@ -130,7 +130,20 @@ func getKeys(qw *queryWork) (keys []istructs.IKeyBuilder, err error) {
 		}
 		switch field.DataKind() {
 		case appdef.DataKind_int32:
-			vv, err := qw.queryParams.Constraints.Where.getAsInt32(field.Name())
+			vv, err := getAsIntegers[int32](qw.queryParams.Constraints.Where, field.Name())
+			if err != nil {
+				return nil, err
+			}
+			if vv == nil {
+				partialKey = true
+				continue
+			}
+			values = append(values, make([]interface{}, 0))
+			for _, v := range vv {
+				values[i] = append(values[i], v)
+			}
+		case appdef.DataKind_int64:
+			vv, err := getAsIntegers[int64](qw.queryParams.Constraints.Where, field.Name())
 			if err != nil {
 				return nil, err
 			}
@@ -166,6 +179,8 @@ func getKeys(qw *queryWork) (keys []istructs.IKeyBuilder, err error) {
 			switch v := intf.(type) {
 			case int32:
 				keys[i].PutInt32(fields[j].Name(), v)
+			case int64:
+				keys[i].PutInt64(fields[j].Name(), v)
 			case string:
 				keys[i].PutString(fields[j].Name(), v)
 			}

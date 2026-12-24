@@ -370,58 +370,70 @@ func (s *sender) OnError(_ context.Context, err error) {
 type filter struct {
 	pipeline.AsyncNOOP
 	Int32  map[string]map[int32]bool
+	Int64  map[string]map[int64]bool
 	String map[string]map[string]bool
 }
 
 func newFilter(qw *queryWork, fields []appdef.IField) (o pipeline.IAsyncOperator, err error) {
 	f := &filter{
 		Int32:  make(map[string]map[int32]bool),
+		Int64:  make(map[string]map[int64]bool),
 		String: make(map[string]map[string]bool),
 	}
 	if qw.queryParams.Constraints == nil || qw.queryParams.Constraints.Where == nil || len(qw.queryParams.Constraints.Where) == 0 {
 		return nil, nil
 	}
+	where := qw.queryParams.Constraints.Where
 	for _, field := range fields {
 		switch field.DataKind() {
 		case appdef.DataKind_int32:
-			vv, err := qw.queryParams.Constraints.Where.getAsInt32(field.Name())
+			vv, err := getAsIntegers[int32](where, field.Name())
 			if err != nil {
 				return nil, err
 			}
-			for _, v := range vv {
-				m, ok := f.Int32[field.Name()]
-				if !ok {
-					m = make(map[int32]bool)
-					f.Int32[field.Name()] = m
-				}
-				m[v] = true
+			addAllowedValues(f.Int32, field.Name(), vv)
+		case appdef.DataKind_int64:
+			vv, err := getAsIntegers[int64](where, field.Name())
+			if err != nil {
+				return nil, err
 			}
+			addAllowedValues(f.Int64, field.Name(), vv)
 		case appdef.DataKind_string:
-			vv, err := qw.queryParams.Constraints.Where.getAsString(field.Name())
+			vv, err := where.getAsString(field.Name())
 			if err != nil {
 				return nil, err
 			}
-			for _, v := range vv {
-				m, ok := f.String[field.Name()]
-				if !ok {
-					m = make(map[string]bool)
-					f.String[field.Name()] = m
-				}
-				m[v] = true
-			}
+			addAllowedValues(f.String, field.Name(), vv)
 		default:
 			// Do nothing
 		}
 	}
-	if len(f.Int32) == 0 && len(f.String) == 0 {
+	if len(f.Int32) == 0 && len(f.Int64) == 0 && len(f.String) == 0 {
 		return nil, nil
 	}
 	return f, nil
 }
 
+// addAllowedValues adds vv to the values that the filter allows for the field
+func addAllowedValues[T comparable](allowedValues map[string]map[T]bool, fieldName string, vv []T) {
+	for _, v := range vv {
+		values, ok := allowedValues[fieldName]
+		if !ok {
+			values = make(map[T]bool)
+			allowedValues[fieldName] = values
+		}
+		values[v] = true
+	}
+}
+
 func (f filter) DoAsync(_ context.Context, work pipeline.IWorkpiece) (outWork pipeline.IWorkpiece, err error) {
 	for fieldName, values := range f.Int32 {
 		if !values[work.(istructs.IRowReader).AsInt32(fieldName)] {
+			return nil, nil
+		}
+	}
+	for fieldName, values := range f.Int64 {
+		if !values[work.(istructs.IRowReader).AsInt64(fieldName)] {
 			return nil, nil
 		}
 	}
@@ -435,15 +447,15 @@ func (f filter) DoAsync(_ context.Context, work pipeline.IWorkpiece) (outWork pi
 
 type Where map[string]interface{}
 
-func (w Where) getAsInt32(k string) (vv []int32, err error) {
+// getAsIntegers returns the values of the integer field k from where: one value, the values of $in, or nil if k is absent
+func getAsIntegers[T int32 | int64](w Where, k string) (vv []T, err error) {
 	switch v := w[k].(type) {
 	case json.Number:
-		int32Val, err := coreutils.ClarifyJSONNumber[int32](v)
+		val, err := coreutils.ClarifyJSONNumber[T](v)
 		if err != nil {
 			return nil, err
 		}
-		vv = append(vv, int32Val)
-		return vv, nil
+		return []T{val}, nil
 	case map[string]interface{}:
 		in, ok := v["$in"]
 		if !ok {
@@ -454,11 +466,15 @@ func (w Where) getAsInt32(k string) (vv []int32, err error) {
 			return nil, errUnexpectedParams
 		}
 		for _, param := range params {
-			int32Val, err := coreutils.ClarifyJSONNumber[int32](param.(json.Number))
+			number, ok := param.(json.Number)
+			if !ok {
+				return nil, errUnsupportedType
+			}
+			val, err := coreutils.ClarifyJSONNumber[T](number)
 			if err != nil {
 				return nil, err
 			}
-			vv = append(vv, int32Val)
+			vv = append(vv, val)
 		}
 		return vv, nil
 	case nil:
