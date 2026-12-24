@@ -8,6 +8,7 @@ package query2
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/voedger/voedger/pkg/appdef"
 	"github.com/voedger/voedger/pkg/appparts"
 	"github.com/voedger/voedger/pkg/bus"
+	"github.com/voedger/voedger/pkg/coreutils"
 	"github.com/voedger/voedger/pkg/goutils/logger"
 	"github.com/voedger/voedger/pkg/goutils/testingu"
 	"github.com/voedger/voedger/pkg/iprocbus"
@@ -243,6 +245,76 @@ func Test_getCombinations(t *testing.T) {
 		}, combinations)
 	})
 }
+
+// whereIntegersCase is a where value of one field and the expected result of parsing it as T
+type whereIntegersCase[T int32 | int64] struct {
+	name     string
+	value    any // nil means that the field is absent from where
+	expected []T
+	err      error
+}
+
+func checkWhereIntegers[T int32 | int64](t *testing.T, cases []whereIntegersCase[T]) {
+	t.Helper()
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			require := require.New(t)
+			where := Where{}
+			if c.value != nil {
+				where["Fld"] = c.value
+			}
+
+			actual, err := getAsIntegers[T](where, "Fld")
+
+			if c.err != nil {
+				require.ErrorIs(err, c.err)
+				return
+			}
+			require.NoError(err)
+			require.Equal(c.expected, actual)
+		})
+	}
+}
+
+// whereIn returns the where value of the $in constraint with the given elements, as the where parameter decodes it:
+// a non-nil list even when there are no elements
+func whereIn(elements ...any) map[string]any {
+	return map[string]any{"$in": append([]any{}, elements...)}
+}
+
+func Test_getAsIntegers(t *testing.T) {
+	// values are typed as the where parameter decodes them: json.Number, map[string]any and []any
+	t.Run("int64", func(t *testing.T) {
+		checkWhereIntegers(t, []whereIntegersCase[int64]{
+			{name: "single number gives one value", value: json.Number("42"), expected: []int64{42}},
+			{name: "$in list gives all its values", value: whereIn(json.Number("1"), json.Number("2")), expected: []int64{1, 2}},
+			{name: "absent field gives nil, which means no constraint"},
+			{name: "empty $in list gives an empty list, which matches no rows", value: whereIn(), expected: []int64{}},
+			{name: "value above the int32 range is accepted", value: json.Number("140737488486399"), expected: []int64{140737488486399}},
+			{name: "value above the int64 range is rejected", value: json.Number("9223372036854775808"), err: strconv.ErrRange},
+			{name: "non-number value is rejected", value: "42", err: errUnsupportedType},
+			{name: "non-number $in element is rejected", value: whereIn(json.Number("1"), "2"), err: errUnsupportedType},
+		})
+	})
+	t.Run("int32", func(t *testing.T) {
+		checkWhereIntegers(t, []whereIntegersCase[int32]{
+			{name: "single number gives one value", value: json.Number("42"), expected: []int32{42}},
+			{name: "$in list gives all its values", value: whereIn(json.Number("1"), json.Number("2")), expected: []int32{1, 2}},
+			{name: "value above the int32 range is rejected", value: json.Number("140737488486399"), err: coreutils.ErrNumberOverflow},
+		})
+	})
+}
+
+func Test_getAsString_EmptyInGivesEmptyList(t *testing.T) {
+	require := require.New(t)
+
+	actual, err := Where{"Fld": whereIn()}.getAsString("Fld")
+
+	// an empty list, not nil, so that the filter and the read key match no rows instead of ignoring the field
+	require.NoError(err)
+	require.Equal([]string{}, actual)
+}
+
 func Test_splitPath(t *testing.T) {
 	tests := []struct {
 		path string
