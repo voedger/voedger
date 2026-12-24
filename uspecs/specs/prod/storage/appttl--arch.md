@@ -220,25 +220,29 @@ sequenceDiagram
 
 ### Atomicity guarantees
 
-| Operation         | Scylla/Cassandra | BBolt       | In-Memory      | DynamoDB    |
-| ----------------- | ---------------- | ----------- | -------------- | ----------- |
-| InsertIfNotExists | Atomic (LWT)     | Race window | Atomic (mutex) | Race window |
-| CompareAndSwap    | Atomic (LWT)     | Race window | Atomic (mutex) | Race window |
-| CompareAndDelete  | Atomic (LWT)     | Race window | Atomic (mutex) | Race window |
+| Operation         | Scylla/Cassandra | BBolt                          | In-Memory      | DynamoDB                   |
+| ----------------- | ---------------- | ------------------------------ | -------------- | -------------------------- |
+| InsertIfNotExists | Atomic (LWT)     | Atomic (one write transaction) | Atomic (mutex) | Atomic (conditional write) |
+| CompareAndSwap    | Atomic (LWT)     | Atomic (one write transaction) | Atomic (mutex) | Atomic (conditional write) |
+| CompareAndDelete  | Atomic (LWT)     | Atomic (one write transaction) | Atomic (mutex) | Atomic (conditional write) |
+
+Of the callers that race for one record, only one succeeds. The storage TCK checks this for each backend: 8 callers start the same operation on one record at the same time, and exactly one call gives `ok=true`.
 
 **Scylla/Cassandra**: Uses Lightweight Transactions (LWT) with `IF NOT EXISTS` and `IF value = ?` clauses.
 
-**BBolt**: Has a race window between View (read) and Update (write) transactions. Acceptable for testing, not recommended for production with high concurrency.
+**BBolt**: Each operation finds the record and writes it in one `db.Update` transaction. BBolt runs one write transaction at a time, so a second operation on the record finds the result of the first one.
 
 **In-Memory**: Uses mutex for thread-safety. Full atomicity guaranteed.
 
-**DynamoDB**: Uses read-then-write pattern without conditional expressions. Has race window between GetItem and PutItem/DeleteItem. Not recommended for production with high concurrency.
+**DynamoDB**: Each operation is one `PutItem` or `DeleteItem` with a `ConditionExpression`, so DynamoDB checks the record and writes it in one step. If the condition is false, DynamoDB gives `ConditionalCheckFailedException`, and the operation gives `ok=false`. The condition compares `expire_at` with the VVM clock, as a read does: a record that has expired, but that DynamoDB has not deleted yet, counts as missing.
 
 ### DynamoDB read consistency
 
 TTLGet reads the backend each time, see [TTLGet and the cache](#ttlget-and-the-cache). Because of this, TTLGet must find the value of each successful write, also a write that the same VVM did a short time before.
 
 DynamoDB keeps each item in more than one replica. A write can be complete before each replica has it. A `GetItem` without `ConsistentRead` can read a replica that does not have the write yet. Then TTLGet gives the old value or "not found". A `GetItem` with `ConsistentRead` gives the result of each complete write, see [Read consistency](https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.ReadConsistency.html).
+
+QueryTTL reads with the same `GetItem` as TTLGet. TTLRead reads with a `Query` that also sets `ConsistentRead`, so it also finds each successful write.
 
 ```mermaid
 sequenceDiagram
@@ -381,6 +385,4 @@ The normal `IAppStorage` interface has no explicit validation for key/value size
 
 2. **Memory leak in in-memory backend**: In-memory backend does not clean up expired records. Acceptable for tests, not for long-running processes.
 
-3. **BBolt and DynamoDB atomicity**: BBolt and DynamoDB have race conditions in atomic operations. Use Scylla/Cassandra for production.
-
-4. **No range queries**: The interface only supports point lookups by exact key. No prefix scans or range queries.
+3. **No range queries**: The interface only supports point lookups by exact key. No prefix scans or range queries.
