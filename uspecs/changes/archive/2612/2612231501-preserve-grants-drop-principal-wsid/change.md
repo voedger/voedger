@@ -223,7 +223,7 @@ Complete the correction in this order.
 
 - [x] update: [sys/it/impl_authn_feature_test.go](../../../../../pkg/sys/it/impl_authn_feature_test.go)
   - verify: complete refresh payload, Application, lifetime, ProfileWSID, expiration, Content-Type, and new issuance through the real endpoint with no grants and mixed-scope grants
-  - move: the refresh scenario from `TestAuthn` to the new `TestRefreshPrincipalToken`, with one subtest per Examples row and the traceability tag `[~server.authnz/it.TestRefreshPrincipalToken~impl]`
+  - update: the refresh scenario in `TestAuthn` to one subtest per Examples row, with the step comments in each subtest and the traceability tag `[~server.authnz/it.TestRefresh~impl]`
 
 - [x] update: [sys/it/impl_childworkspace_test.go](../../../../../pkg/sys/it/impl_childworkspace_test.go)
   - Replace the enrichment subtest of `TestForeignAuthorization` with a test of access through a parent Subject

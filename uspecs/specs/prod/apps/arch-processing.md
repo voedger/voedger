@@ -171,7 +171,7 @@ N10n does not reuse an effective Principal set across subscription Workspaces. O
 
 Identity and enrichment semantics are owned by [AuthnResult](../auth/context.md#authnresult) and [PrincipalToken](../auth/context.md#principaltoken).
 
-TestAuthnResultAvailableInQuery checks one request through query v1 authorization and RequestSubject to the extension without a User or Device Principal. TestCommandStateRequestSubject checks callback freshness through command state and preserves previously returned identity values. TestRefreshPrincipalToken verifies refresh response identity and grants through VIT. These tests do not directly inspect workpiece release or authentication-failure cleanup.
+TestAuthnResultAvailableInQuery checks one request through query v1 authorization and RequestSubject to the extension without a User or Device Principal. TestCommandStateRequestSubject checks callback freshness through command state and preserves previously returned identity values. The refresh scenarios of TestAuthn verify refresh response identity and grants through VIT. These tests do not directly inspect workpiece release or authentication-failure cleanup.
 
 RequestSubject keeps its existing storage name, key, field names, and field types. `Kind`, `Name`, and `ProfileWSID` project PrincipalPayload's SubjectKind, canonical Login, and profile reference; `Token` continues to come from the request token provider. User and Device identity comes from validated claims, Guest uses the reserved identity, and API-token and System identity remains available even when composition omits User/Device Principals. A null profile reference remains null and is never replaced by the request Workspace. The storage does not decode the token or scan Principals to recover identity.
 
