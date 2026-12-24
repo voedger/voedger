@@ -13,13 +13,13 @@ import (
 )
 
 type subjectStorage struct {
-	parincipalPayload state.PrincipalPayloadFunc
+	principalPayload state.PrincipalPayloadFunc
 	tokenFunc         state.TokenFunc
 }
 
 func NewSubjectStorage(principalPayloadFunc state.PrincipalPayloadFunc, tokenFunc state.TokenFunc) state.IStateStorage {
 	return &subjectStorage{
-		parincipalPayload: principalPayloadFunc,
+		principalPayload: principalPayloadFunc,
 		tokenFunc:         tokenFunc,
 	}
 }
@@ -42,8 +42,8 @@ func (s *subjectStorage) Get(_ istructs.IStateKeyBuilder) (istructs.IStateValue,
 	ssv := &requestSubjectValue{
 		token: s.tokenFunc(),
 	}
-	if s.parincipalPayload != nil {
-		payload := s.parincipalPayload()
+	if s.principalPayload != nil {
+		payload := s.principalPayload()
 		ssv.profileWSID = int64(payload.ProfileWSID)
 		ssv.name = payload.Login
 		ssv.kind = int32(payload.SubjectKind)
