@@ -81,9 +81,6 @@ func provideQueryAndCheckBLOBState(blobStorage iblobstorage.IBLOBStorage) func(c
 
 // [~server.apiv2.blobs/cmp.blobber.ServicePipeline_downloadBLOBHelper~impl]
 func downloadBLOBHelper(_ context.Context, bw *blobWorkpiece) (err error) {
-	if !bw.blobMessageRead.isAPIv2 {
-		return nil
-	}
 	req := bus.Request{
 		Method:   http.MethodGet,
 		WSID:     bw.blobMessageRead.wsid,
@@ -93,7 +90,7 @@ func downloadBLOBHelper(_ context.Context, bw *blobWorkpiece) (err error) {
 		Host:     httpu.LocalhostIP.String(),
 		APIPath:  int(processors.APIPath_Queries),
 		IsAPIV2:  true,
-		QName:    downloadPersistentBLOBFuncQName,
+		QName:    downloadBLOBAuthnzFuncQName,
 	}
 	_, err = bus.ReadQueryResponse(bw.blobMessageRead.requestCtx, bw.blobMessageRead.requestSender, req)
 	if err != nil {
@@ -138,7 +135,6 @@ func getBLOBIDFromOwner(_ context.Context, bw *blobWorkpiece) (err error) {
 	}
 	resp, err := bus.ReadQueryResponse(bw.blobMessageRead.requestCtx, bw.blobMessageRead.requestSender, req)
 	if err != nil {
-		// notest
 		return fmt.Errorf("failed to read BLOBID from owner: %w", err)
 	}
 	if len(resp) > 1 {
