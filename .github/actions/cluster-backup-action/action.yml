@@ -12,8 +12,6 @@ runs:
     - name: Smoke test - create keyspace, table and fill with test data
       run: |
         set -x
-        CLUSTER_TYPE="${{ github.event.inputs.cluster_type }}"
-
         if [ "$CLUSTER_TYPE" == "n1" ]; then
             REPLICATION_STRATEGY="'class': 'SimpleStrategy', 'replication_factor': 1"
         elif [ "$CLUSTER_TYPE" == "n5" -o "$CLUSTER_TYPE" == "se3" ]; then
@@ -23,7 +21,7 @@ runs:
             exit 1
         fi
 
-        ssh ${{ env.SSH_OPTIONS }} ubuntu@${{ env.PUBLIC_IP }} bash -s <<EOF
+        ssh ${SSH_OPTIONS} ubuntu@${PUBLIC_IP} bash -s <<EOF
         docker exec \$(docker ps -qf name=scylla) bash -c "
         function create_keyspace() {
             cqlsh db-node-1 9042 -e \"CREATE KEYSPACE IF NOT EXISTS v_keyspace WITH replication = {${REPLICATION_STRATEGY}} AND durable_writes = true;\"
@@ -51,11 +49,13 @@ runs:
         EOF
 
       shell: bash
+      env:
+        CLUSTER_TYPE: ${{ github.event.inputs.cluster_type }}
 
     - name: Check inserted data
       run: |
         set -x
-        if [ $(ssh ${{ env.SSH_OPTIONS }} ubuntu@${{ env.PUBLIC_IP }} 'docker exec $(docker ps -qf name=scylla) cqlsh db-node-1 9042 -k v_keyspace -e "select count(*) from values" | grep -v rows | grep -Eo "[0-9]+"') -eq 10 ]; then
+        if [ $(ssh ${SSH_OPTIONS} ubuntu@${PUBLIC_IP} 'docker exec $(docker ps -qf name=scylla) cqlsh db-node-1 9042 -k v_keyspace -e "select count(*) from values" | grep -v rows | grep -Eo "[0-9]+"') -eq 10 ]; then
           echo "Data inserted successfully."
         else
           echo "Failed to insert data."
@@ -66,8 +66,6 @@ runs:
     - name: Backup scylla node
       run: |
         set -x
-        CLUSTER_TYPE="${{ github.event.inputs.cluster_type }}"
-
         function get_node_arg() {
             local version_type=$1
             local node_num=$2
@@ -88,7 +86,7 @@ runs:
         elif [ "$CLUSTER_TYPE" == "n5" -o "$CLUSTER_TYPE" == "se3" ]; then
             CYCLE_END=3
             SSH_KEY_OPTION="--ssh-key /tmp/amazonKey.pem"
-            SSH_PORT_OPTION="-p ${{ env.SSH_PORT }}"
+            SSH_PORT_OPTION="-p ${SSH_PORT}"
         else
           echo "Unknown cluster type: $CLUSTER_TYPE"
           exit 1
@@ -96,7 +94,7 @@ runs:
 
         for ((i=1; i<=CYCLE_END; i++)); do
             NODE_OPTION=$(get_node_arg $CYCLE_END $i)
-            if ssh ${{ env.SSH_OPTIONS }} ubuntu@${{ env.CTOOL_IP }} "cd /home/ubuntu/voedger/cmd/ctool && ./ctool backup node $NODE_OPTION /home/ubuntu/backup $SSH_KEY_OPTION -v $SSH_PORT_OPTION"; then
+            if ssh ${SSH_OPTIONS} ubuntu@${CTOOL_IP} "cd /home/ubuntu/voedger/cmd/ctool && ./ctool backup node $NODE_OPTION /home/ubuntu/backup $SSH_KEY_OPTION -v $SSH_PORT_OPTION"; then
                 echo "Backup success"
             else
                 echo "Failed to backup scylla node"
@@ -104,22 +102,22 @@ runs:
             fi
         done
       shell: bash
+      env:
+        CLUSTER_TYPE: ${{ github.event.inputs.cluster_type }}
 
     - name: Drop keyspace
       run: |
         set -Eeuo pipefail
         set -x
-        ssh ${{ env.SSH_OPTIONS }} ubuntu@${{ env.PUBLIC_IP }} 'docker exec $(docker ps -qf name=scylla) cqlsh db-node-1 9042 -e "DROP KEYSPACE v_keyspace;"'
-        ssh ${{ env.SSH_OPTIONS }} ubuntu@${{ env.PUBLIC_IP }} 'docker exec $(docker ps -qf name=scylla) cqlsh db-node-1 9042 -e "DESC KEYSPACES;"'
-        ssh ${{ env.SSH_OPTIONS }} ubuntu@${{ env.PUBLIC_IP }} "sudo rm -rf /var/lib/scylla/data/v_keyspace"
+        ssh ${SSH_OPTIONS} ubuntu@${PUBLIC_IP} 'docker exec $(docker ps -qf name=scylla) cqlsh db-node-1 9042 -e "DROP KEYSPACE v_keyspace;"'
+        ssh ${SSH_OPTIONS} ubuntu@${PUBLIC_IP} 'docker exec $(docker ps -qf name=scylla) cqlsh db-node-1 9042 -e "DESC KEYSPACES;"'
+        ssh ${SSH_OPTIONS} ubuntu@${PUBLIC_IP} "sudo rm -rf /var/lib/scylla/data/v_keyspace"
       shell: bash
 
     - name: Restore keyspace
       run: |
         set -Eeuo pipefail
         set -x
-        CLUSTER_TYPE="${{ github.event.inputs.cluster_type }}"
-
         if [ "$CLUSTER_TYPE" == "n1" ]; then
             SSH_KEY_OPTION=""
         elif [ "$CLUSTER_TYPE" == "n5" -o "$CLUSTER_TYPE" == "se3" ]; then
@@ -129,13 +127,15 @@ runs:
           exit 1
         fi
 
-        ssh ${{ env.SSH_OPTIONS }} ubuntu@${{ env.CTOOL_IP }} "cd /home/ubuntu/voedger/cmd/ctool && ./ctool restore /home/ubuntu/backup $SSH_KEY_OPTION -v"
+        ssh ${SSH_OPTIONS} ubuntu@${CTOOL_IP} "cd /home/ubuntu/voedger/cmd/ctool && ./ctool restore /home/ubuntu/backup $SSH_KEY_OPTION -v"
       shell: bash
+      env:
+        CLUSTER_TYPE: ${{ github.event.inputs.cluster_type }}
 
     - name: Check inserted data after restore
       run: |
         set -x
-        if [ $(ssh ${{ env.SSH_OPTIONS }} ubuntu@${{ env.PUBLIC_IP }} 'docker exec $(docker ps -qf name=scylla) cqlsh db-node-1 9042 -k v_keyspace -e "select count(*) from values" | grep -v rows | grep -Eo "[0-9]+"') -eq 10 ]; then
+        if [ $(ssh ${SSH_OPTIONS} ubuntu@${PUBLIC_IP} 'docker exec $(docker ps -qf name=scylla) cqlsh db-node-1 9042 -k v_keyspace -e "select count(*) from values" | grep -v rows | grep -Eo "[0-9]+"') -eq 10 ]; then
           echo "Data inserted successfully."
         else
           echo "Failed to insert data."

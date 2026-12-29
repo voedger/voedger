@@ -15,19 +15,26 @@ runs:
 
   steps:
     - name: Set up Terraform
-      uses: hashicorp/setup-terraform@v3
+      uses: hashicorp/setup-terraform@v4.0.1
       with:
+        terraform_version: 1.17.3
         terraform_wrapper: false
 
     - name: Terraform Init
-      run: terraform -chdir=${{ inputs.terraform_config_path }} init
+      run: terraform -chdir="$TERRAFORM_CONFIG_PATH" init
       shell: bash
+      env:
+        TERRAFORM_CONFIG_PATH: ${{ inputs.terraform_config_path }}
 
     - name: Terraform plan
-      run: terraform -chdir=${{ inputs.terraform_config_path }} plan -out=terraform.tfplan
+      run: terraform -chdir="$TERRAFORM_CONFIG_PATH" plan -out=terraform.tfplan
       shell: bash
+      env:
+        TERRAFORM_CONFIG_PATH: ${{ inputs.terraform_config_path }}
 
     - name: Terraform apply
-      run: terraform -chdir=${{ inputs.terraform_config_path }} apply -auto-approve
+      run: terraform -chdir="$TERRAFORM_CONFIG_PATH" apply -auto-approve terraform.tfplan
       shell: bash
+      env:
+        TERRAFORM_CONFIG_PATH: ${{ inputs.terraform_config_path }}
 
