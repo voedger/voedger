@@ -21,15 +21,17 @@ on:
           - n1
           - n5
 
+permissions:
+  contents: read
+
 jobs:
   deploy:
     runs-on: ubuntu-22.04
+    timeout-minutes: 180
 
     env:
       SSH_PORT: 2214
-      SSH_OPTIONS: "-o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no -o LogLevel=ERROR"
-      TF_VAR_ssh_private_key: ${{ secrets.AWS_SSH_KEY }}
-      TF_VAR_gh_token: ${{ secrets.REPOREADING_TOKEN }}
+      CLUSTER_TYPE: ${{ github.event.inputs.cluster_type }}
       TF_VAR_git_commit_id: ""
       TF_VAR_git_repo_url: "https://github.com/voedger/voedger"
       TF_VAR_ssh_port: 2214
@@ -42,105 +44,130 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Generate SSH keys of the run
+        run: |
+          set -Eeuo pipefail
+          key_dir="$RUNNER_TEMP/ssh-keys"
+          mkdir -m 700 "$key_dir"
+          ssh-keygen -q -t ed25519 -N "" -C "ctool-$GITHUB_RUN_ID-$GITHUB_JOB" -f "$key_dir/client_key"
+          ssh-keygen -q -t ed25519 -N "" -C "ctool-$GITHUB_RUN_ID-$GITHUB_JOB-host" -f "$key_dir/host_key"
+          # Every node of the run presents this host key, and no other host has it
+          echo "* $(cut -d ' ' -f 1,2 "$key_dir/host_key.pub")" > "$key_dir/known_hosts"
+          # A multiline value is masked line by line; the BEGIN and END lines are not secret
+          for key in client_key host_key; do
+            while IFS= read -r line; do
+              [[ "$line" == -----* ]] || echo "::add-mask::$line"
+            done < "$key_dir/$key"
+          done
+          delimiter="EOF_$(openssl rand -hex 16)"
+          {
+            echo "SSH_OPTIONS=-i $key_dir/client_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$key_dir/known_hosts -o LogLevel=ERROR"
+            echo "TF_VAR_ssh_public_key=$(cat "$key_dir/client_key.pub")"
+            echo "TF_VAR_ssh_host_public_key=$(cat "$key_dir/host_key.pub")"
+            echo "TF_VAR_ssh_private_key<<$delimiter"
+            cat "$key_dir/client_key"
+            echo "$delimiter"
+            echo "TF_VAR_ssh_host_private_key<<$delimiter"
+            cat "$key_dir/host_key"
+            echo "$delimiter"
+          } >> "$GITHUB_ENV"
 
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6.3.3
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: us-east-2
 
       - name: Create Infrastructure
-        uses: ./.github/actions/infrastructure-create-action
+        uses: $/.github/actions/infrastructure-create-action
         with:
           terraform_config_path: ${{ 
             github.event.inputs.cluster_type == 'n1' && 'cmd/ctool/scripts/drafts/ce/terraform/' ||
             'cmd/ctool/scripts/terraform/' }}
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-
-      - name: Setup SSH
-        uses: webfactory/ssh-agent@v0.9.0
-        with:
-          ssh-private-key: ${{ secrets.AWS_SSH_KEY }}
 
       - name: Load environment file
         run: |
-          if [[ "${{ github.event.inputs.cluster_type }}" == "n1" ]]; then
-            echo "PUBLIC_IP=$(terraform -chdir=cmd/ctool/scripts/drafts/ce/terraform/ output -raw public_ip_node_ce)" >> $GITHUB_ENV
-            echo "CTOOL_IP=$(terraform -chdir=cmd/ctool/scripts/drafts/ce/terraform/ output -raw public_ip_node_ce)" >> $GITHUB_ENV
-          elif [[ "${{ github.event.inputs.cluster_type }}" == "n5" ]]; then
-            echo "PUBLIC_IP=$(terraform -chdir=cmd/ctool/scripts/terraform/ output -raw public_ip_node_03)" >> $GITHUB_ENV
-            echo "CTOOL_IP=$(terraform -chdir=cmd/ctool/scripts/terraform/ output -raw public_ip_node_00)" >> $GITHUB_ENV
-          elif [[ "${{ github.event.inputs.cluster_type }}" == "SE3" ]]; then
-            echo "PUBLIC_IP=$(terraform -chdir=cmd/ctool/scripts/terraform/ output -raw public_ip_node_00)" >> $GITHUB_ENV
-            echo "CTOOL_IP=$(terraform -chdir=cmd/ctool/scripts/terraform/ output -raw public_ip_node_00)" >> $GITHUB_ENV
+          if [[ "$CLUSTER_TYPE" == "n1" ]]; then
+            echo "PUBLIC_IP=$(terraform -chdir=cmd/ctool/scripts/drafts/ce/terraform/ output -raw public_ip_node_ce)" >> "$GITHUB_ENV"
+            echo "CTOOL_IP=$(terraform -chdir=cmd/ctool/scripts/drafts/ce/terraform/ output -raw public_ip_node_ce)" >> "$GITHUB_ENV"
+          elif [[ "$CLUSTER_TYPE" == "n5" ]]; then
+            echo "PUBLIC_IP=$(terraform -chdir=cmd/ctool/scripts/terraform/ output -raw public_ip_node_03)" >> "$GITHUB_ENV"
+            echo "CTOOL_IP=$(terraform -chdir=cmd/ctool/scripts/terraform/ output -raw public_ip_node_00)" >> "$GITHUB_ENV"
+          elif [[ "$CLUSTER_TYPE" == "SE3" ]]; then
+            echo "PUBLIC_IP=$(terraform -chdir=cmd/ctool/scripts/terraform/ output -raw public_ip_node_00)" >> "$GITHUB_ENV"
+            echo "CTOOL_IP=$(terraform -chdir=cmd/ctool/scripts/terraform/ output -raw public_ip_node_00)" >> "$GITHUB_ENV"
           fi
-          echo "MON_PASSWORD=test_voedger_pass" >> $GITHUB_ENV
-          echo "MON_USER=voedger" >> $GITHUB_ENV
-          echo "SSH_PORT=2214" >> $GITHUB_ENV
+          mon_password=$(openssl rand -hex 16)
+          echo "::add-mask::$mon_password"
           if [ -n "${SSH_PORT:-}" ]; then
               SSH_OPTIONS+=" -p $SSH_PORT"
           fi
-          echo "SSH_OPTIONS=$SSH_OPTIONS" >> $GITHUB_ENV
+          {
+            echo "MON_PASSWORD=$mon_password"
+            echo "MON_USER=voedger"
+            echo "SSH_PORT=2214"
+            echo "SSH_OPTIONS=$SSH_OPTIONS"
+          } >> "$GITHUB_ENV"
 
       - name: Init Cluster (CE)
         if: github.event.inputs.cluster_type == 'n1'
         run: |
-          if ! ssh ${{ env.SSH_OPTIONS }} ubuntu@${{ env.CTOOL_IP }} "cd /home/ubuntu/voedger/cmd/ctool && ./ctool init CE -v 10.0.0.11; exit \$?"; then
+          read -ra ssh_options <<< "$SSH_OPTIONS"
+          if ! ssh "${ssh_options[@]}" "ubuntu@$CTOOL_IP" "cd /home/ubuntu/voedger/cmd/ctool && ./ctool init CE -v 10.0.0.11; exit \$?"; then
               echo "Error: cluster init. Exit."
               exit 1
           fi
 
       - name: Init Cluster (SE)
         if: github.event.inputs.cluster_type == 'n5'
-        uses: ./.github/actions/cluster-init-action
+        uses: $/.github/actions/cluster-init-action
         with:
           command: "./ctool init SE --acme-domain ${{ github.run_id }}-01.cdci.voedger.io 10.0.0.11 10.0.0.12 10.0.0.13 10.0.0.14 10.0.0.15 -p ${{ env.SSH_PORT }} -v --ssh-key /tmp/amazonKey.pem"
 
       - name: Init Cluster (SE3)
         if: github.event.inputs.cluster_type == 'SE3'
-        uses: ./.github/actions/cluster-init-action
+        uses: $/.github/actions/cluster-init-action
         with:
           command: "./ctool init n3 10.0.0.11 10.0.0.12 10.0.0.13 -p ${{ env.SSH_PORT }} -v --ssh-key /tmp/amazonKey.pem"
 
       - name: Run Voedger Cluster Tests (CE)
         if: github.event.inputs.cluster_type == 'n1'
-        uses: ./.github/actions/ce-test-action
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        uses: $/.github/actions/ce-test-action
 
       - name: Run Voedger Cluster Tests (SE/SE3)
         if: github.event.inputs.cluster_type == 'n5' || github.event.inputs.cluster_type == 'SE3'
-        uses: ./.github/actions/cluster-test-action
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        uses: $/.github/actions/cluster-test-action
 
       - name: Terraform destroy
         if: always()
         run: |
-          if [[ "${{ github.event.inputs.cluster_type }}" == "n1" ]]; then
+          if [[ "$CLUSTER_TYPE" == "n1" ]]; then
             terraform -chdir=cmd/ctool/scripts/drafts/ce/terraform/ destroy -auto-approve
           else
             terraform -chdir=cmd/ctool/scripts/terraform/ destroy -auto-approve
           fi
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+
+      - name: Delete Terraform files and SSH keys
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/ssh-keys"
+          for config in cmd/ctool/scripts/drafts/ce/terraform cmd/ctool/scripts/terraform; do
+            rm -rf "$config/.terraform" "$config/terraform.tfplan" "$config"/terraform.tfstate*
+          done
 
   upgrade:
     needs: deploy
     runs-on: ubuntu-22.04
+    timeout-minutes: 180
 
     env:
       SSH_PORT: 2214
-      SSH_OPTIONS: "-o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no -o LogLevel=ERROR"
-      TF_VAR_ssh_private_key: ${{ secrets.AWS_SSH_KEY }}
-      TF_VAR_gh_token: ${{ secrets.REPOREADING_TOKEN }}
+      CLUSTER_TYPE: ${{ github.event.inputs.cluster_type }}
       TF_VAR_git_commit_id: ${{
         github.event.inputs.cluster_type == 'n1' && '83ef86559425a5924bca24b0db7da95f37055409' ||
         '7f00f4c759b23c46754a201266cbe94fa8c3777c' }}
@@ -154,77 +181,105 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Generate SSH keys of the run
+        run: |
+          set -Eeuo pipefail
+          key_dir="$RUNNER_TEMP/ssh-keys"
+          mkdir -m 700 "$key_dir"
+          ssh-keygen -q -t ed25519 -N "" -C "ctool-$GITHUB_RUN_ID-$GITHUB_JOB" -f "$key_dir/client_key"
+          ssh-keygen -q -t ed25519 -N "" -C "ctool-$GITHUB_RUN_ID-$GITHUB_JOB-host" -f "$key_dir/host_key"
+          # Every node of the run presents this host key, and no other host has it
+          echo "* $(cut -d ' ' -f 1,2 "$key_dir/host_key.pub")" > "$key_dir/known_hosts"
+          # A multiline value is masked line by line; the BEGIN and END lines are not secret
+          for key in client_key host_key; do
+            while IFS= read -r line; do
+              [[ "$line" == -----* ]] || echo "::add-mask::$line"
+            done < "$key_dir/$key"
+          done
+          delimiter="EOF_$(openssl rand -hex 16)"
+          {
+            echo "SSH_OPTIONS=-i $key_dir/client_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$key_dir/known_hosts -o LogLevel=ERROR"
+            echo "TF_VAR_ssh_public_key=$(cat "$key_dir/client_key.pub")"
+            echo "TF_VAR_ssh_host_public_key=$(cat "$key_dir/host_key.pub")"
+            echo "TF_VAR_ssh_private_key<<$delimiter"
+            cat "$key_dir/client_key"
+            echo "$delimiter"
+            echo "TF_VAR_ssh_host_private_key<<$delimiter"
+            cat "$key_dir/host_key"
+            echo "$delimiter"
+          } >> "$GITHUB_ENV"
 
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@v6.3.3
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: us-east-2
 
       - name: Create Infrastructure
-        uses: ./.github/actions/infrastructure-create-action
+        uses: $/.github/actions/infrastructure-create-action
         with:
           terraform_config_path: ${{
             github.event.inputs.cluster_type == 'n1' && 'cmd/ctool/scripts/drafts/ce/terraform/' ||
             'cmd/ctool/scripts/terraform/' }}
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-
-      - name: Setup SSH
-        uses: webfactory/ssh-agent@v0.9.0
-        with:
-          ssh-private-key: ${{ secrets.AWS_SSH_KEY }}
 
       - name: Load environment file
         run: |
-          if [[ "${{ github.event.inputs.cluster_type }}" == "n1" ]]; then
-            echo "PUBLIC_IP=$(terraform -chdir=cmd/ctool/scripts/drafts/ce/terraform/ output -raw public_ip_node_ce)" >> $GITHUB_ENV
-            echo "CTOOL_IP=$(terraform -chdir=cmd/ctool/scripts/drafts/ce/terraform/ output -raw public_ip_node_ce)" >> $GITHUB_ENV
-          elif [[ "${{ github.event.inputs.cluster_type }}" == "n5" ]]; then
-            echo "PUBLIC_IP=$(terraform -chdir=cmd/ctool/scripts/terraform/ output -raw public_ip_node_03)" >> $GITHUB_ENV
-            echo "CTOOL_IP=$(terraform -chdir=cmd/ctool/scripts/terraform/ output -raw public_ip_node_00)" >> $GITHUB_ENV
-          elif [[ "${{ github.event.inputs.cluster_type }}" == "SE3" ]]; then
-            echo "PUBLIC_IP=$(terraform -chdir=cmd/ctool/scripts/terraform/ output -raw public_ip_node_00)" >> $GITHUB_ENV
-            echo "CTOOL_IP=$(terraform -chdir=cmd/ctool/scripts/terraform/ output -raw public_ip_node_00)" >> $GITHUB_ENV
+          if [[ "$CLUSTER_TYPE" == "n1" ]]; then
+            echo "PUBLIC_IP=$(terraform -chdir=cmd/ctool/scripts/drafts/ce/terraform/ output -raw public_ip_node_ce)" >> "$GITHUB_ENV"
+            echo "CTOOL_IP=$(terraform -chdir=cmd/ctool/scripts/drafts/ce/terraform/ output -raw public_ip_node_ce)" >> "$GITHUB_ENV"
+          elif [[ "$CLUSTER_TYPE" == "n5" ]]; then
+            echo "PUBLIC_IP=$(terraform -chdir=cmd/ctool/scripts/terraform/ output -raw public_ip_node_03)" >> "$GITHUB_ENV"
+            echo "CTOOL_IP=$(terraform -chdir=cmd/ctool/scripts/terraform/ output -raw public_ip_node_00)" >> "$GITHUB_ENV"
+          elif [[ "$CLUSTER_TYPE" == "SE3" ]]; then
+            echo "PUBLIC_IP=$(terraform -chdir=cmd/ctool/scripts/terraform/ output -raw public_ip_node_00)" >> "$GITHUB_ENV"
+            echo "CTOOL_IP=$(terraform -chdir=cmd/ctool/scripts/terraform/ output -raw public_ip_node_00)" >> "$GITHUB_ENV"
           fi
-          echo "MON_PASSWORD=test_voedger_pass" >> $GITHUB_ENV
-          echo "MON_USER=voedger" >> $GITHUB_ENV
-          echo "SSH_PORT=2214" >> $GITHUB_ENV
+          mon_password=$(openssl rand -hex 16)
+          echo "::add-mask::$mon_password"
           if [ -n "${SSH_PORT:-}" ]; then
               SSH_OPTIONS+=" -p $SSH_PORT"
           fi
-          echo "SSH_OPTIONS=$SSH_OPTIONS" >> $GITHUB_ENV
+          {
+            echo "MON_PASSWORD=$mon_password"
+            echo "MON_USER=voedger"
+            echo "SSH_PORT=2214"
+            echo "SSH_OPTIONS=$SSH_OPTIONS"
+          } >> "$GITHUB_ENV"
 
       - name: Init Cluster (CE)
         if: github.event.inputs.cluster_type == 'n1'
         run: |
-          if ! ssh ${{ env.SSH_OPTIONS }} ubuntu@${{ env.CTOOL_IP }} "cd /home/ubuntu/voedger/cmd/ctool && ./ctool init CE -v 10.0.0.11; exit \$?"; then
+          read -ra ssh_options <<< "$SSH_OPTIONS"
+          if ! ssh "${ssh_options[@]}" "ubuntu@$CTOOL_IP" "cd /home/ubuntu/voedger/cmd/ctool && ./ctool init CE -v 10.0.0.11; exit \$?"; then
               echo "Error: cluster init. Exit."
               exit 1
           fi
 
       - name: Init Cluster (SE)
         if: github.event.inputs.cluster_type == 'n5'
-        uses: ./.github/actions/cluster-init-action
+        uses: $/.github/actions/cluster-init-action
         with:
           command: "./ctool init SE 10.0.0.11 10.0.0.12 10.0.0.13 10.0.0.14 10.0.0.15 -p ${{ env.SSH_PORT }} -v --ssh-key /tmp/amazonKey.pem"
 
       - name: Init Cluster (SE3)
         if: github.event.inputs.cluster_type == 'SE3'
-        uses: ./.github/actions/cluster-init-action
+        uses: $/.github/actions/cluster-init-action
         with:
           command: "./ctool init n3 10.0.0.11 10.0.0.12 10.0.0.13 -p ${{ env.SSH_PORT }} -v --ssh-key /tmp/amazonKey.pem"
 
       - name: Wait for db cluster building (CE)
         if: github.event.inputs.cluster_type == 'n1'
         run: |
-          echo "Work with ${{ env.PUBLIC_IP }}"
+          read -ra ssh_options <<< "$SSH_OPTIONS"
+          echo "Work with $PUBLIC_IP"
           count=0
           while [ $count -lt 60 ]; do
-             if [ $(ssh ${{ env.SSH_OPTIONS }} ubuntu@${{ env.PUBLIC_IP }} docker exec '$(docker ps -qf name=scylla)' nodetool status | grep -c "^UN\s") -eq 1 ]; then
+             if [ "$(ssh "${ssh_options[@]}" "ubuntu@$PUBLIC_IP" docker exec '$(docker ps -qf name=scylla)' nodetool status | grep -c "^UN\s")" -eq 1 ]; then
              echo "Scylla initialization success"
                break
              fi
@@ -240,15 +295,16 @@ jobs:
       - name: Wait for db cluster building (SE/SE3)
         if: github.event.inputs.cluster_type == 'n5' || github.event.inputs.cluster_type == 'SE3'
         run: |
-          echo "Work with ${{ env.PUBLIC_IP }}"
+          read -ra ssh_options <<< "$SSH_OPTIONS"
+          echo "Work with $PUBLIC_IP"
           count=0
           expected_nodes=3
           while [ $count -lt 60 ]; do
-             if [ $(ssh ${{ env.SSH_OPTIONS }} ubuntu@${{ env.PUBLIC_IP }} docker exec '$(docker ps -qf name=scylla)' nodetool status | grep -c "^UN\s") -eq $expected_nodes ]; then
+             if [ "$(ssh "${ssh_options[@]}" "ubuntu@$PUBLIC_IP" docker exec '$(docker ps -qf name=scylla)' nodetool status | grep -c "^UN\s")" -eq $expected_nodes ]; then
              echo "Scylla initialization success"
                break
              fi
-             echo "Scylla nodes up: $(ssh ${{ env.SSH_OPTIONS }} ubuntu@${{ env.PUBLIC_IP }} docker exec '$(docker ps -qf name=scylla)' nodetool status | grep -c "^UN\s")"
+             echo "Scylla nodes up: $(ssh "${ssh_options[@]}" "ubuntu@$PUBLIC_IP" docker exec '$(docker ps -qf name=scylla)' nodetool status | grep -c "^UN\s")"
              echo "Expected nodes: $expected_nodes"
              echo "Attempt: $count"
              echo "--------------------------------"
@@ -264,7 +320,8 @@ jobs:
       - name: Upgrade Voedger Cluster (CE)
         if: github.event.inputs.cluster_type == 'n1'
         run: |
-          ssh ${{ env.SSH_OPTIONS }} ubuntu@${{ env.CTOOL_IP }} <<EOF
+          read -ra ssh_options <<< "$SSH_OPTIONS"
+          ssh -T "${ssh_options[@]}" "ubuntu@$CTOOL_IP" <<EOF
              cd /home/ubuntu/voedger/cmd/ctool
              ./ctool version
              git checkout -b upgrade-test
@@ -279,7 +336,8 @@ jobs:
       - name: Upgrade Voedger Cluster (SE/SE3)
         if: github.event.inputs.cluster_type == 'n5' || github.event.inputs.cluster_type == 'SE3'
         run: |
-          ssh ${{ env.SSH_OPTIONS }} ubuntu@${{ env.CTOOL_IP }} <<EOF
+          read -ra ssh_options <<< "$SSH_OPTIONS"
+          ssh -T "${ssh_options[@]}" "ubuntu@$CTOOL_IP" <<EOF
              cd /home/ubuntu/voedger/cmd/ctool
              ./ctool version
              git checkout -b upgrade-test
@@ -294,33 +352,33 @@ jobs:
       - name: Add ACME domain (SE/SE3)
         if: github.event.inputs.cluster_type == 'n5' || github.event.inputs.cluster_type == 'SE3'
         run: |
-          ssh ${{ env.SSH_OPTIONS }} ubuntu@${{ env.CTOOL_IP }} <<EOF
+          read -ra ssh_options <<< "$SSH_OPTIONS"
+          ssh -T "${ssh_options[@]}" "ubuntu@$CTOOL_IP" <<EOF
              cd /home/ubuntu/voedger/cmd/ctool
              ./ctool acme add ${{ github.run_id }}-01.cdci.voedger.io -v --ssh-key /tmp/amazonKey.pem
           EOF
 
       - name: Run Voedger Cluster Tests (CE)
         if: github.event.inputs.cluster_type == 'n1'
-        uses: ./.github/actions/ce-test-action
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        uses: $/.github/actions/ce-test-action
 
       - name: Run Voedger Cluster Tests (SE/SE3)
         if: github.event.inputs.cluster_type == 'n5' || github.event.inputs.cluster_type == 'SE3'
-        uses: ./.github/actions/cluster-test-action
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+        uses: $/.github/actions/cluster-test-action
 
       - name: Terraform destroy
         if: always()
         run: |
-          if [[ "${{ github.event.inputs.cluster_type }}" == "n1" ]]; then
-            terraform -chdir=cmd/ctool/scripts/drafts/ce/terraform/ destroy -auto-approve -var="git_commit_id=${{ env.TF_VAR_git_commit_id }}"
+          if [[ "$CLUSTER_TYPE" == "n1" ]]; then
+            terraform -chdir=cmd/ctool/scripts/drafts/ce/terraform/ destroy -auto-approve -var="git_commit_id=${TF_VAR_git_commit_id}"
           else
-            terraform -chdir=cmd/ctool/scripts/terraform/ destroy -auto-approve -var="git_commit_id=${{ env.TF_VAR_git_commit_id }}"
+            terraform -chdir=cmd/ctool/scripts/terraform/ destroy -auto-approve -var="git_commit_id=${TF_VAR_git_commit_id}"
           fi
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+
+      - name: Delete Terraform files and SSH keys
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/ssh-keys"
+          for config in cmd/ctool/scripts/drafts/ce/terraform cmd/ctool/scripts/terraform; do
+            rm -rf "$config/.terraform" "$config/terraform.tfplan" "$config"/terraform.tfstate*
+          done

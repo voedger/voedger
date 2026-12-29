@@ -4,15 +4,20 @@ on:
   issues:
     types: [reopened]
 
+permissions: {}
+
 jobs:
   unlink:
     runs-on: ubuntu-22.04
 
     steps:
+    - name: Locate the ci-action scripts
+      uses: untillpro/ci-action/bundled-scripts@main
+
     - name: Unlink issue from milestone
       env:
         GH_TOKEN: ${{ secrets.PERSONAL_TOKEN }}
         repo: ${{ GITHUB.REPOSITORY }}
         issue: ${{ github.event.issue.number }}
-      run: curl -s https://raw.githubusercontent.com/untillpro/ci-action/main/scripts/unlinkmilestone.sh | bash
+      run: bash "$CI_ACTION_SCRIPTS/unlinkmilestone.sh"
 

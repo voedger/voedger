@@ -5,6 +5,9 @@ on:
   schedule:
     - cron: "0 5 * * *"
 
+permissions:
+  contents: read
+
 jobs:
   call-workflow-ci:
     if: github.repository == 'voedger/voedger'
@@ -25,7 +28,7 @@ jobs:
     steps:
       - name: Set Failure URL Output
         id: set_output
-        run: echo "failure_url=https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}" >> $GITHUB_OUTPUT
+        run: echo "failure_url=https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}" >> "$GITHUB_OUTPUT"
 
   call-workflow-create-issue:
     needs: notify_failure

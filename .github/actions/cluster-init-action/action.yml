@@ -16,11 +16,11 @@ runs:
   steps:
     - name: Test deploy cluster. Simulate error when init. Continue with repeat after problem elimination.
       run: |
-        if ! ssh ${{ env.SSH_OPTIONS }} ubuntu@${{ env.CTOOL_IP }} "cd /home/ubuntu/voedger/cmd/ctool && ${{ inputs.command }}; exit \$?"; then
+        if ! ssh ${SSH_OPTIONS} ubuntu@${CTOOL_IP} "cd /home/ubuntu/voedger/cmd/ctool && ${INPUTS_COMMAND}; exit \$?"; then
           echo "Error: SSH key permission too open."
-            if ssh ${{ env.SSH_OPTIONS }} ubuntu@${{ env.CTOOL_IP }} "chmod 400 /tmp/amazonKey.pem; exit \$?"; then
+            if ssh ${SSH_OPTIONS} ubuntu@${CTOOL_IP} "chmod 400 /tmp/amazonKey.pem; exit \$?"; then
               echo "Changing ssh key permissions to more restrective."
-                if ssh ${{ env.SSH_OPTIONS }} ubuntu@${{ env.CTOOL_IP }} "cd /home/ubuntu/voedger/cmd/ctool && ./ctool repeat -v --ssh-key /tmp/amazonKey.pem; exit \$?"; then
+                if ssh ${SSH_OPTIONS} ubuntu@${CTOOL_IP} "cd /home/ubuntu/voedger/cmd/ctool && ./ctool repeat -v --ssh-key /tmp/amazonKey.pem; exit \$?"; then
                   echo "Cluster init reepeat succesfull." 
                 else 
                   echo "Error: cluster init repeat. Exit."
@@ -35,4 +35,6 @@ runs:
           exit 1
         fi
       shell: bash
+      env:
+        INPUTS_COMMAND: ${{ inputs.command }}
 

@@ -7,6 +7,9 @@ on:
     paths-ignore:
       - 'pkg/istorage/**'
 
+permissions:
+  contents: read
+
 jobs:
   call-workflow-ci:
     if: github.repository == 'voedger/voedger'

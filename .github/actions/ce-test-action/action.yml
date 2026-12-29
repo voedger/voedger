@@ -11,12 +11,12 @@ runs:
   steps:
     - name: Smoke test - wait for db cluster building
       run: |
-        echo "Work with ${{ env.PUBLIC_IP }}"
+        echo "Work with ${PUBLIC_IP}"
         count=0
         while [ $count -lt 60 ]; do
-           if [ $(ssh ${{ env.SSH_OPTIONS }} ubuntu@${{ env.PUBLIC_IP }} docker exec '$(docker ps -qf name=scylla)' nodetool status | grep -c "^UN\s") -eq 1 ]; then
+           if [ $(ssh ${SSH_OPTIONS} ubuntu@${PUBLIC_IP} docker exec '$(docker ps -qf name=scylla)' nodetool status | grep -c "^UN\s") -eq 1 ]; then
                echo "Scylla initialization success, wait for listen on port 9042 ..."
-               if ssh ${{ env.SSH_OPTIONS }} ubuntu@${{ env.PUBLIC_IP }} "nc -zvw3 db-node-1 9042"; then
+               if ssh ${SSH_OPTIONS} ubuntu@${PUBLIC_IP} "nc -zvw3 db-node-1 9042"; then
                    echo "Scylla listen and ready to serve on port 9042"
                    break
                fi  
@@ -32,7 +32,7 @@ runs:
       shell: bash
 
     - name: Smoke test - backup and restore
-      uses: ./.github/actions/cluster-backup-action
+      uses: $/.github/actions/cluster-backup-action
 
     - name: Check voedger CE stack status
       run: bash .github/scripts/voedger_ce_status.sh "http://${{ github.run_id }}.cdci.voedger.io/static/sys/monitor/site/hello"
@@ -41,7 +41,7 @@ runs:
     - name: Set password for Mon Stack
       env:
          CLUSTER_TYPE: "${{ github.event.inputs.cluster_type }}"
-      run: bash .github/scripts/mon_password_set.sh ${{ env.MON_PASSWORD }}
+      run: bash .github/scripts/mon_password_set.sh ${MON_PASSWORD}
       shell: bash
 
     - name: Check Prometheus and Alertmanager
@@ -50,7 +50,7 @@ runs:
 
     - name: Add ACME domain
       run: |
-          ssh ${{ env.SSH_OPTIONS }} ubuntu@${{ env.PUBLIC_IP }} <<EOF 
+          ssh ${SSH_OPTIONS} ubuntu@${PUBLIC_IP} <<EOF 
           cd /home/ubuntu/voedger/cmd/ctool
           ./ctool acme add ${{ github.run_id }}.cdci.voedger.io -v
           EOF

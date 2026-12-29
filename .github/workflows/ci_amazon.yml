@@ -13,6 +13,9 @@ on:
 #    paths:
 #      - 'pkg/istorage/amazondb/**'
 
+permissions:
+  contents: read
+
 jobs:
   build:
     name: Build & Test
@@ -22,7 +25,7 @@ jobs:
 
     services:
       dynamodb:
-        image: amazon/dynamodb-local
+        image: amazon/dynamodb-local:3.3.2
         ports:
           - 8000:8000
         env:
@@ -57,7 +60,7 @@ jobs:
       - name: Set Failure URL
         if: failure()
         id: set_failure_url
-        run: echo "failure_url=https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}" >> $GITHUB_OUTPUT
+        run: echo "failure_url=https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}" >> "$GITHUB_OUTPUT"
 
   call-workflow-create-issue:
     needs: build
