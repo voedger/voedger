@@ -67,86 +67,65 @@ func (d implIAppStorageFactory) Time() timeu.ITime {
 
 func (d implIAppStorageFactory) StopGoroutines() {}
 
+// Each conditional write is one request with a condition, so that DynamoDB checks the record and writes it atomically:
+// of the callers that race for one record, only one succeeds
+
 func (s *implIAppStorage) InsertIfNotExists(pKey []byte, cCols []byte, value []byte, ttlSeconds int) (ok bool, err error) {
-	found := false
-	response, err := s.getItem(pKey, cCols, ttlSeconds > 0)
-	if err != nil {
-		return false, err
-	}
+	input := s.newPutItemInput(pKey, cCols, value, ttlSeconds)
+	input.ConditionExpression, input.ExpressionAttributeNames, input.ExpressionAttributeValues = s.missingRecordCondition()
+	_, err = s.client.PutItem(context.Background(), input)
 
-	if response.Item != nil {
-		found = true
-	}
-
-	if found && !isExpired(response.Item[expireAtAttributeName], s.iTime.Now()) {
-		return false, nil
-	}
-
-	err = s.put(pKey, cCols, value, ttlSeconds)
-	if err != nil {
-		return false, err
-	}
-
-	return true, nil
+	return conditionalWriteResult(err)
 }
 
 func (s *implIAppStorage) CompareAndSwap(pKey []byte, cCols []byte, oldValue, newValue []byte, ttlSeconds int) (ok bool, err error) {
-	response, err := s.getItem(pKey, cCols, true)
-	if err != nil {
-		return false, err
-	}
+	input := s.newPutItemInput(pKey, cCols, newValue, ttlSeconds)
+	input.ConditionExpression, input.ExpressionAttributeNames, input.ExpressionAttributeValues = s.liveRecordCondition(oldValue)
+	_, err = s.client.PutItem(context.Background(), input)
 
-	if response.Item == nil {
-		return false, nil
-	}
-
-	value := response.Item[valueAttributeName].(*types.AttributeValueMemberB).Value
-	if !bytes.Equal(value, oldValue) {
-		return false, nil
-	}
-
-	if isExpired(response.Item[expireAtAttributeName], s.iTime.Now()) {
-		return false, nil
-	}
-
-	err = s.put(pKey, cCols, newValue, ttlSeconds)
-	if err != nil {
-		return false, err
-	}
-
-	return true, nil
+	return conditionalWriteResult(err)
 }
 
 func (s *implIAppStorage) CompareAndDelete(pKey []byte, cCols []byte, expectedValue []byte) (ok bool, err error) {
-	response, err := s.getItem(pKey, cCols, true)
-	if err != nil {
-		return false, err
-	}
-
-	if response.Item == nil {
-		return false, nil
-	}
-
-	value := response.Item[valueAttributeName].(*types.AttributeValueMemberB).Value
-	if !bytes.Equal(value, expectedValue) {
-		return false, nil
-	}
-
-	if isExpired(response.Item[expireAtAttributeName], s.iTime.Now()) {
-		return false, nil
-	}
-
-	_, err = s.client.DeleteItem(context.Background(), &dynamodb.DeleteItemInput{
+	input := &dynamodb.DeleteItemInput{
 		TableName: aws.String(s.keySpace),
-		Key: map[string]types.AttributeValue{
-			partitionKeyAttributeName: &types.AttributeValueMemberB{
-				Value: pKey,
-			},
-			sortKeyAttributeName: &types.AttributeValueMemberB{
-				Value: prefixZero(cCols),
-			},
-		},
-	})
+		Key:       itemKey(pKey, cCols),
+	}
+	input.ConditionExpression, input.ExpressionAttributeNames, input.ExpressionAttributeValues = s.liveRecordCondition(expectedValue)
+	_, err = s.client.DeleteItem(context.Background(), input)
+
+	return conditionalWriteResult(err)
+}
+
+// missingRecordCondition is true when the record is missing, or when it has expired but DynamoDB has not deleted it yet
+func (s *implIAppStorage) missingRecordCondition() (expression *string, names map[string]string, values map[string]types.AttributeValue) {
+	return aws.String("attribute_not_exists(#pKey) OR #expireAt <= :now"),
+		map[string]string{"#pKey": partitionKeyAttributeName, "#expireAt": expireAtAttributeName},
+		map[string]types.AttributeValue{":now": s.nowAttributeValue()}
+}
+
+// liveRecordCondition is true when the record has the expected value and has not expired
+func (s *implIAppStorage) liveRecordCondition(expectedValue []byte) (expression *string, names map[string]string, values map[string]types.AttributeValue) {
+	return aws.String("#value = :expected AND (attribute_not_exists(#expireAt) OR #expireAt > :now)"),
+		map[string]string{"#value": valueAttributeName, "#expireAt": expireAtAttributeName},
+		map[string]types.AttributeValue{
+			":expected": &types.AttributeValueMemberB{Value: expectedValue},
+			":now":      s.nowAttributeValue(),
+		}
+}
+
+// nowAttributeValue is the current time of the VVM clock, in the unit of the expire_at attribute.
+// A record has expired when expire_at <= now, as isExpired checks on read
+func (s *implIAppStorage) nowAttributeValue() types.AttributeValue {
+	return &types.AttributeValueMemberN{Value: strconvu.IntToString(s.iTime.Now().Unix())}
+}
+
+// conditionalWriteResult gives ok=false and no error when the condition of a conditional write is false
+func conditionalWriteResult(err error) (ok bool, _ error) {
+	if _, conditionFailed := errors.AsType[*types.ConditionalCheckFailedException](err); conditionFailed {
+		return false, nil
+	}
+
 	return err == nil, err
 }
 
@@ -201,7 +180,8 @@ func (s *implIAppStorage) TTLRead(ctx context.Context, pKey []byte, startCCols, 
 }
 
 func (s *implIAppStorage) Put(pKey []byte, cCols []byte, value []byte) (err error) {
-	return s.put(pKey, cCols, value, 0)
+	_, err = s.client.PutItem(context.Background(), s.newPutItemInput(pKey, cCols, value, 0))
+	return err
 }
 
 func (s *implIAppStorage) PutBatch(items []istorage.BatchItem) (err error) {
@@ -322,15 +302,8 @@ func (s *implIAppStorage) get(pKey []byte, cCols []byte, data *[]byte, checkTTL 
 func (s *implIAppStorage) getItem(pKey []byte, cCols []byte, getTTL bool) (*dynamodb.GetItemOutput, error) {
 	// arranging request payload
 	params := dynamodb.GetItemInput{
-		TableName: aws.String(s.keySpace),
-		Key: map[string]types.AttributeValue{
-			partitionKeyAttributeName: &types.AttributeValueMemberB{
-				Value: pKey,
-			},
-			sortKeyAttributeName: &types.AttributeValueMemberB{
-				Value: prefixZero(cCols),
-			},
-		},
+		TableName:                aws.String(s.keySpace),
+		Key:                      itemKey(pKey, cCols),
 		ProjectionExpression:     aws.String(sortKeyAttributeName + ", #v"),
 		ExpressionAttributeNames: map[string]string{"#v": valueAttributeName},
 	}
@@ -347,30 +320,35 @@ func (s *implIAppStorage) getItem(pKey []byte, cCols []byte, getTTL bool) (*dyna
 	return s.client.GetItem(context.Background(), &params)
 }
 
-func (s *implIAppStorage) put(pKey []byte, cCols []byte, value []byte, ttlSeconds int) (err error) {
-	putItemParams := dynamodb.PutItemInput{
-		TableName: aws.String(s.keySpace),
-		Item: map[string]types.AttributeValue{
-			partitionKeyAttributeName: &types.AttributeValueMemberB{
-				Value: pKey,
-			},
-			sortKeyAttributeName: &types.AttributeValueMemberB{
-				Value: prefixZero(cCols),
-			},
-			valueAttributeName: &types.AttributeValueMemberB{
-				Value: value,
-			},
-		},
+// newPutItemInput makes the request that writes the record with the value; ttlSeconds == 0 means the record has no TTL
+func (s *implIAppStorage) newPutItemInput(pKey []byte, cCols []byte, value []byte, ttlSeconds int) *dynamodb.PutItemInput {
+	item := itemKey(pKey, cCols)
+	item[valueAttributeName] = &types.AttributeValueMemberB{
+		Value: value,
 	}
 
 	if ttlSeconds > 0 {
-		putItemParams.Item[expireAtAttributeName] = &types.AttributeValueMemberN{
+		item[expireAtAttributeName] = &types.AttributeValueMemberN{
 			Value: strconvu.IntToString(s.iTime.Now().Add(time.Duration(ttlSeconds) * time.Second).Unix()),
 		}
 	}
-	_, err = s.client.PutItem(context.Background(), &putItemParams)
 
-	return err
+	return &dynamodb.PutItemInput{
+		TableName: aws.String(s.keySpace),
+		Item:      item,
+	}
+}
+
+// itemKey returns the primary key attributes of the record
+func itemKey(pKey []byte, cCols []byte) map[string]types.AttributeValue {
+	return map[string]types.AttributeValue{
+		partitionKeyAttributeName: &types.AttributeValueMemberB{
+			Value: pKey,
+		},
+		sortKeyAttributeName: &types.AttributeValueMemberB{
+			Value: prefixZero(cCols),
+		},
+	}
 }
 
 func (s *implIAppStorage) read(ctx context.Context, pKey []byte, startCCols, finishCCols []byte, cb istorage.ReadCallback, checkTTL bool) (err error) {
@@ -428,6 +406,8 @@ func (s *implIAppStorage) read(ctx context.Context, pKey []byte, startCCols, fin
 	if checkTTL {
 		params.ProjectionExpression = aws.String(sortKeyAttributeName + ", #v, #e")
 		params.ExpressionAttributeNames["#e"] = expireAtAttributeName
+		// Query is eventually consistent by default; a read of TTL records must see every write that has returned
+		params.ConsistentRead = aws.Bool(true)
 	}
 
 	result, err := s.client.Query(ctx, &params)

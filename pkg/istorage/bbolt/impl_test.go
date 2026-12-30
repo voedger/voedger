@@ -243,6 +243,37 @@ func TestBackgroundCleaner(t *testing.T) {
 	r.NoError(err)
 }
 
+func TestCompareAndDeleteOfLastRecordRemovesPartition(t *testing.T) {
+	require := require.New(t)
+
+	params := prepareTestData()
+	defer cleanupTestData(params)
+
+	factory := Provide(params, testingu.MockTime)
+	storageProvider := istorageimpl.Provide(factory)
+	storage, err := storageProvider.AppStorage(istructs.AppQName_test1_app1)
+	require.NoError(err)
+
+	pKey := []byte("pKey")
+	cCols := []byte("cCols")
+	value := []byte("value")
+	ok, err := storage.InsertIfNotExists(pKey, cCols, value, 60)
+	require.NoError(err)
+	require.True(ok)
+
+	ok, err = storage.CompareAndDelete(pKey, cCols, value)
+	require.NoError(err)
+	require.True(ok)
+
+	partitionExists := true
+	err = storage.(*appStorageType).db.View(func(tx *bolt.Tx) error {
+		partitionExists = tx.Bucket([]byte(dataBucketName)).Bucket(pKey) != nil
+		return nil
+	})
+	require.NoError(err)
+	require.False(partitionExists, "the partition bucket stays after its last record is deleted")
+}
+
 func prepareTestData() (params ParamsType) {
 	dbDir, err := os.MkdirTemp("", "bolt")
 	if err != nil {

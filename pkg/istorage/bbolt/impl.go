@@ -120,136 +120,67 @@ type appStorageType struct {
 }
 
 func (s *appStorageType) InsertIfNotExists(pKey []byte, cCols []byte, value []byte, ttlSeconds int) (ok bool, err error) {
-	found := false
-
-	err = s.db.View(func(tx *bolt.Tx) error {
-		dataBucket := tx.Bucket([]byte(dataBucketName))
-		if dataBucket == nil {
-			return ErrDataBucketNotFound
+	return s.conditionalWrite(func(tx *bolt.Tx) (bool, error) {
+		_, exists, err := s.liveRecord(tx, pKey, cCols)
+		if err != nil || exists {
+			return false, err
 		}
 
-		bucket := dataBucket.Bucket(pKey)
-		if bucket == nil {
-			return nil
-		}
-
-		v := bucket.Get(safeKey(cCols))
-		if v == nil {
-			return nil
-		}
-
-		d := istorage.ReadWithExpiration(v)
-		if d.IsExpired(s.iTime.Now()) {
-			return nil
-		}
-
-		found = true
-
-		return nil
+		return true, s.putValue(tx, pKey, cCols, value, ttlSeconds)
 	})
-	if err != nil {
-		return false, err
-	}
-
-	if found {
-		return false, nil
-	}
-
-	err = s.db.Update(func(tx *bolt.Tx) error {
-		return s.putValue(tx, pKey, cCols, value, ttlSeconds)
-	})
-	if err != nil {
-		return false, err
-	}
-
-	return true, nil
 }
 
 func (s *appStorageType) CompareAndSwap(pKey []byte, cCols []byte, oldValue, newValue []byte, ttlSeconds int) (ok bool, err error) {
-	found := false
+	return s.conditionalWrite(func(tx *bolt.Tx) (bool, error) {
+		record, exists, err := s.liveRecord(tx, pKey, cCols)
+		if err != nil || !exists || !bytes.Equal(record.Data, oldValue) {
+			return false, err
+		}
 
-	found, err = s.findValue(pKey, cCols, oldValue)
-	if err != nil {
-		return false, err
-	}
-
-	if !found {
-		return false, nil
-	}
-
-	err = s.db.Update(func(tx *bolt.Tx) error {
-		return s.putValue(tx, pKey, cCols, newValue, ttlSeconds)
+		return true, s.putValue(tx, pKey, cCols, newValue, ttlSeconds)
 	})
-	if err != nil {
-		return false, err
-	}
-
-	return true, nil
 }
 
 func (s *appStorageType) CompareAndDelete(pKey []byte, cCols []byte, expectedValue []byte) (ok bool, err error) {
-	found, err := s.findValue(pKey, cCols, expectedValue)
-	if err != nil {
-		return false, err
-	}
+	return s.conditionalWrite(func(tx *bolt.Tx) (bool, error) {
+		record, exists, err := s.liveRecord(tx, pKey, cCols)
+		if err != nil || !exists || !bytes.Equal(record.Data, expectedValue) {
+			return false, err
+		}
 
-	if !found {
-		return false, nil
-	}
-
-	err = s.db.Update(func(tx *bolt.Tx) error {
+		// liveRecord has found the record, so the data bucket and the partition bucket exist
 		dataBucket := tx.Bucket([]byte(dataBucketName))
-		if dataBucket == nil {
-			return ErrDataBucketNotFound
+		if err := dataBucket.Bucket(pKey).Delete(safeKey(cCols)); err != nil {
+			return false, err
 		}
 
-		bucket := dataBucket.Bucket(pKey)
-		if bucket == nil {
-			return errors.New("bucket not found")
-		}
+		return true, deletePartitionIfEmpty(dataBucket, pKey)
+	})
+}
 
-		if err := bucket.Delete(cCols); err != nil {
-			return err
-		}
-
-		if bucket.Stats().KeyN == 0 {
-			if err := dataBucket.DeleteBucket(pKey); err != nil {
-				return err
-			}
-		}
-
-		return nil
+// conditionalWrite runs checkAndWrite in one db.Update transaction. bbolt runs one write transaction at a time,
+// so of the callers that race for one record, only one succeeds.
+// If checkAndWrite returns an error, the transaction rolls back and conditionalWrite returns ok=false
+func (s *appStorageType) conditionalWrite(checkAndWrite func(tx *bolt.Tx) (ok bool, err error)) (ok bool, err error) {
+	err = s.db.Update(func(tx *bolt.Tx) error {
+		ok, err = checkAndWrite(tx)
+		return err
 	})
 	if err != nil {
 		return false, err
 	}
 
-	return true, nil
+	return ok, nil
 }
 
 func (s *appStorageType) TTLGet(pKey []byte, cCols []byte, data *[]byte) (ok bool, err error) {
 	err = s.db.View(func(tx *bolt.Tx) error {
-		dataBucket := tx.Bucket([]byte(dataBucketName))
-		if dataBucket == nil {
-			return ErrDataBucketNotFound
+		record, exists, err := s.liveRecord(tx, pKey, cCols)
+		if err != nil || !exists {
+			return err
 		}
 
-		bucket := dataBucket.Bucket(pKey)
-		if bucket == nil {
-			return nil
-		}
-
-		v := bucket.Get(safeKey(cCols))
-		if v == nil {
-			return nil
-		}
-
-		d := istorage.ReadWithExpiration(v)
-		if d.IsExpired(s.iTime.Now()) {
-			return nil
-		}
-
-		*data = append((*data)[:0], d.Data...)
+		*data = append((*data)[:0], record.Data...)
 		ok = true
 
 		return nil
@@ -263,35 +194,20 @@ func (s *appStorageType) TTLRead(ctx context.Context, pKey []byte, startCCols, f
 
 func (s *appStorageType) QueryTTL(pKey []byte, cCols []byte) (ttlInSeconds int, ok bool, err error) {
 	err = s.db.View(func(tx *bolt.Tx) error {
-		dataBucket := tx.Bucket([]byte(dataBucketName))
-		if dataBucket == nil {
-			return ErrDataBucketNotFound
-		}
-
-		bucket := dataBucket.Bucket(pKey)
-		if bucket == nil {
-			return nil
-		}
-
-		v := bucket.Get(safeKey(cCols))
-		if v == nil {
-			return nil
-		}
-
-		d := istorage.ReadWithExpiration(v)
-		if d.IsExpired(s.iTime.Now()) {
-			return nil
+		record, exists, err := s.liveRecord(tx, pKey, cCols)
+		if err != nil || !exists {
+			return err
 		}
 
 		// If no expiration is set
-		if d.ExpireAt == 0 {
+		if record.ExpireAt == 0 {
 			ok = true
 			ttlInSeconds = 0
 			return nil
 		}
 
 		// Calculate remaining TTL
-		remaining := time.UnixMilli(d.ExpireAt).Sub(s.iTime.Now())
+		remaining := time.UnixMilli(record.ExpireAt).Sub(s.iTime.Now())
 		if remaining <= 0 {
 			return nil
 		}
@@ -473,39 +389,45 @@ func (s *appStorageType) read(ctx context.Context, pKey []byte, startCCols, fini
 	})
 }
 
-func (s *appStorageType) findValue(pKey, cCols, value []byte) (found bool, err error) {
-	err = s.db.View(func(tx *bolt.Tx) error {
-		dataBucket := tx.Bucket([]byte(dataBucketName))
-		if dataBucket == nil {
-			return ErrDataBucketNotFound
-		}
-
-		bucket := dataBucket.Bucket(pKey)
-		if bucket == nil {
-			return nil
-		}
-
-		v := bucket.Get(safeKey(cCols))
-		if v == nil {
-			return nil
-		}
-
-		d := istorage.ReadWithExpiration(v)
-		if d.IsExpired(s.iTime.Now()) {
-			return nil
-		}
-
-		if bytes.Equal(d.Data, value) {
-			found = true
-		}
-
-		return nil
-	})
-	if err != nil {
-		return false, err
+// liveRecord finds the record that has not expired, in the transaction tx.
+// record.Data is valid only in tx
+func (s *appStorageType) liveRecord(tx *bolt.Tx, pKey, cCols []byte) (record istorage.DataWithExpiration, exists bool, err error) {
+	dataBucket := tx.Bucket([]byte(dataBucketName))
+	if dataBucket == nil {
+		return record, false, ErrDataBucketNotFound
 	}
 
-	return found, nil
+	bucket := dataBucket.Bucket(pKey)
+	if bucket == nil {
+		return record, false, nil
+	}
+
+	v := bucket.Get(safeKey(cCols))
+	if v == nil {
+		return record, false, nil
+	}
+
+	record = istorage.ReadWithExpiration(v)
+	if record.IsExpired(s.iTime.Now()) {
+		return record, false, nil
+	}
+
+	return record, true, nil
+}
+
+// deletePartitionIfEmpty deletes the bucket of the partition pKey when it has no records.
+// It uses a cursor, because bucket.Stats().KeyN does not change in the transaction that deletes a key
+func deletePartitionIfEmpty(dataBucket *bolt.Bucket, pKey []byte) error {
+	bucket := dataBucket.Bucket(pKey)
+	if bucket == nil {
+		return nil
+	}
+
+	if k, _ := bucket.Cursor().First(); k != nil {
+		return nil
+	}
+
+	return dataBucket.DeleteBucket(pKey)
 }
 
 func (s *appStorageType) putValue(tx *bolt.Tx, pKey, cCols, value []byte, ttlSeconds int) error {
@@ -572,13 +494,8 @@ func (s *appStorageType) removeKey(tx *bolt.Tx, ttlKey []byte) error {
 		if err := bucket.Delete(cCols); err != nil {
 			return err
 		}
-		// if the bucket is empty, then delete it
-		// Note: bucket.Stats().KeyN is not updated within a transaction, so use cursor instead
-		k, _ := bucket.Cursor().First()
-		if k == nil {
-			if err := dataBucket.DeleteBucket(pKey); err != nil {
-				return err
-			}
+		if err := deletePartitionIfEmpty(dataBucket, pKey); err != nil {
+			return err
 		}
 	}
 

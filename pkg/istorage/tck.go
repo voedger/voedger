@@ -8,6 +8,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -39,6 +41,7 @@ func TechnologyCompatibilityKit_Storage(t *testing.T, storage IAppStorage, iTime
 	t.Run("TestAppStorage_TTLGet", func(t *testing.T) { testAppStorage_TTLGet(t, storage, iTime) })
 	t.Run("TestAppStorage_TTLRead", func(t *testing.T) { testAppStorage_TTLRead(t, storage, iTime) })
 	t.Run("TestAppStorage_QueryTTL", func(t *testing.T) { testAppStorage_QueryTTL(t, storage, iTime) })
+	t.Run("TestAppStorage_ConcurrentConditionalWrites", func(t *testing.T) { testAppStorage_ConcurrentConditionalWrites(t, storage) })
 }
 
 //nolint:thelper
@@ -856,6 +859,31 @@ func testAppStorage_CompareAndDelete(t *testing.T, storage IAppStorage, iTime ti
 		require.NoError(err)
 		require.False(ok)
 	})
+
+	t.Run("Should swap and delete a record with nil clustering columns", func(t *testing.T) {
+		require := require.New(t)
+		pKey := []byte("Planets")
+		oldValue := []byte("Pluto")
+		newValue := []byte("Ceres")
+
+		ok, err := storage.InsertIfNotExists(pKey, nil, oldValue, 2)
+		require.NoError(err)
+		require.True(ok)
+
+		ok, err = storage.CompareAndSwap(pKey, nil, oldValue, newValue, 2)
+		require.NoError(err)
+		require.True(ok)
+		requireTTLValue(require, storage, pKey, nil, newValue)
+
+		ok, err = storage.CompareAndDelete(pKey, nil, newValue)
+		require.NoError(err)
+		require.True(ok)
+
+		data := make([]byte, 0)
+		ok, err = storage.TTLGet(pKey, nil, &data)
+		require.NoError(err)
+		require.False(ok)
+	})
 }
 
 func testAppStorage_TTLGet(t *testing.T, storage IAppStorage, iTime timeu.ITime) {
@@ -1071,4 +1099,126 @@ func testAppStorage_QueryTTL(t *testing.T, storage IAppStorage, iTime timeu.ITim
 		require.Greater(seconds, initialTTL)
 		require.LessOrEqual(seconds, newTTL)
 	})
+}
+
+// concurrentCallers is the number of callers that race for one record
+const concurrentCallers = 8
+
+// callResult is the result of one call of a conditional write or a read
+type callResult struct {
+	ok  bool
+	err error
+}
+
+// testAppStorage_ConcurrentConditionalWrites checks that of the callers that race for one record, only one succeeds,
+// as with lightweight transactions of Cassandra
+func testAppStorage_ConcurrentConditionalWrites(t *testing.T, storage IAppStorage) {
+	const ttlSeconds = 60
+	cCols := []byte("record")
+
+	t.Run("Only one of concurrent InsertIfNotExists of a missing record succeeds", func(t *testing.T) {
+		require := require.New(t)
+		pKey := []byte("RaceToInsert")
+
+		results := raceForRecord(require, storage, pKey, cCols, func(caller int) (bool, error) {
+			return storage.InsertIfNotExists(pKey, cCols, valueOfCaller(caller), ttlSeconds)
+		})
+
+		winner := requireOneSucceeded(require, results)
+		requireTTLValue(require, storage, pKey, cCols, valueOfCaller(winner))
+	})
+
+	t.Run("Only one of concurrent CompareAndSwap of the same old value succeeds", func(t *testing.T) {
+		require := require.New(t)
+		pKey := []byte("RaceToSwap")
+		oldValue := []byte("old value")
+		ok, err := storage.InsertIfNotExists(pKey, cCols, oldValue, ttlSeconds)
+		require.NoError(err)
+		require.True(ok)
+
+		results := raceForRecord(require, storage, pKey, cCols, func(caller int) (bool, error) {
+			return storage.CompareAndSwap(pKey, cCols, oldValue, valueOfCaller(caller), ttlSeconds)
+		})
+
+		winner := requireOneSucceeded(require, results)
+		requireTTLValue(require, storage, pKey, cCols, valueOfCaller(winner))
+	})
+
+	t.Run("Only one of concurrent CompareAndDelete of the same value succeeds", func(t *testing.T) {
+		require := require.New(t)
+		pKey := []byte("RaceToDelete")
+		value := []byte("value")
+		ok, err := storage.InsertIfNotExists(pKey, cCols, value, ttlSeconds)
+		require.NoError(err)
+		require.True(ok)
+
+		results := raceForRecord(require, storage, pKey, cCols, func(int) (bool, error) {
+			return storage.CompareAndDelete(pKey, cCols, value)
+		})
+
+		requireOneSucceeded(require, results)
+		data := make([]byte, 0)
+		ok, err = storage.TTLGet(pKey, cCols, &data)
+		require.NoError(err)
+		require.False(ok)
+	})
+}
+
+// raceForRecord makes concurrentCallers callers call write for one record at the same moment and returns the result of each caller.
+// Before the race, the callers read the record at the same moment, so that a driver with a connection pool
+// opens a connection for each caller and the race does not wait for new connections
+func raceForRecord(require *require.Assertions, storage IAppStorage, pKey, cCols []byte, write func(caller int) (ok bool, err error)) []callResult {
+	readResults := callAtSameMoment(func(int) (bool, error) {
+		data := make([]byte, 0)
+		return storage.TTLGet(pKey, cCols, &data)
+	})
+	for caller, result := range readResults {
+		require.NoError(result.err, "read of caller %d before the race", caller)
+	}
+
+	return callAtSameMoment(write)
+}
+
+// callAtSameMoment starts concurrentCallers goroutines that each run call at the same moment, and returns the result of each caller
+func callAtSameMoment(call func(caller int) (ok bool, err error)) []callResult {
+	results := make([]callResult, concurrentCallers)
+	start := make(chan struct{})
+	var callers sync.WaitGroup
+	for caller := range concurrentCallers {
+		callers.Go(func() {
+			<-start
+			results[caller].ok, results[caller].err = call(caller)
+		})
+	}
+	close(start)
+	callers.Wait()
+
+	return results
+}
+
+// requireOneSucceeded checks that no call returned an error and exactly one call returned ok=true, and returns the caller of that call
+func requireOneSucceeded(require *require.Assertions, results []callResult) (winner int) {
+	succeededCallers := make([]int, 0, 1)
+	for caller, result := range results {
+		require.NoError(result.err, "caller %d", caller)
+		if result.ok {
+			succeededCallers = append(succeededCallers, caller)
+		}
+	}
+	require.Len(succeededCallers, 1, "callers that got ok=true")
+
+	return succeededCallers[0]
+}
+
+// requireTTLValue checks that TTLGet finds the record with the expected value
+func requireTTLValue(require *require.Assertions, storage IAppStorage, pKey, cCols, expected []byte) {
+	actual := make([]byte, 0)
+	ok, err := storage.TTLGet(pKey, cCols, &actual)
+	require.NoError(err)
+	require.True(ok)
+	require.Equal(expected, actual)
+}
+
+func valueOfCaller(caller int) []byte {
+	return []byte("value of caller " + strconv.Itoa(caller))
 }

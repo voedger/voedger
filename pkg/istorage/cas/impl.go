@@ -161,7 +161,7 @@ func (s *appStorageType) CompareAndSwap(pKey []byte, cCols []byte, oldValue, new
 	}
 
 	data := make([]byte, 0)
-	applied, err := s.session.Query(q, newValue, pKey, cCols, oldValue).ScanCAS(&data)
+	applied, err := s.session.Query(q, newValue, pKey, safeCcols(cCols), oldValue).ScanCAS(&data)
 	if err != nil {
 		return false, err
 	}
@@ -173,7 +173,7 @@ func (s *appStorageType) CompareAndDelete(pKey []byte, cCols []byte, expectedVal
 	q := fmt.Sprintf(`delete from %s.values where p_key = ? AND c_col = ? if value = ?`, s.keyspace)
 
 	data := make([]byte, 0)
-	applied, err := s.session.Query(q, pKey, cCols, expectedValue).ScanCAS(&data)
+	applied, err := s.session.Query(q, pKey, safeCcols(cCols), expectedValue).ScanCAS(&data)
 	if err != nil {
 		return false, err
 	}
