@@ -161,9 +161,11 @@ Unlinks issue from milestone using `unlinkmilestone.sh`.
 `check-workflows.yml`:
 
 - Triggered by: every pull request and push to `main`, without path filters
-- Runs actionlint, with ShellCheck on the `run` scripts, and zizmor on all workflows and composite actions
-- Configuration: [actionlint.yaml](../actionlint.yaml) and [zizmor.yml](../zizmor.yml)
+- Calls the ci-action reusable workflow [check_workflows.yml](https://github.com/untillpro/ci-action/blob/main/.github/workflows/check_workflows.yml) at `main`, which runs actionlint, with ShellCheck on the `run` scripts, and zizmor on all workflows and composite actions of voedger
+- The check steps, the runner and the tool versions come from ci-action
+- Configuration, kept in voedger: [actionlint.yaml](../actionlint.yaml) and [zizmor.yml](../zizmor.yml)
 - A finding fails the check
+- Check names for a required check: `Workflows / actionlint` and `Workflows / zizmor`
 
 ## ctool integration test
 
@@ -222,6 +224,7 @@ graph TD
         CW2["ci_pr.yml"]
         CW3["cp.yml"]
         CW9["create_issue.yml"]
+        CW10["check_workflows.yml"]
     end
 
     subgraph "Voedger Workflows - Storage Tests"
@@ -255,8 +258,7 @@ graph TD
     W6 --> ST2
     W7 --> D7
     W8 --> D7
-    W10 --> D1
-    W10 --> D2
+    W10 --> CW10
 
     CW1 --> D1
     CW1 --> D2
@@ -264,6 +266,8 @@ graph TD
     CW2 --> D1
     CW2 --> D2
     CW3 --> D6
+    CW10 --> D1
+    CW10 --> D2
     ST1 --> D1
     ST1 --> D2
     ST2 --> D1
@@ -295,6 +299,7 @@ graph TD
     style CW2 fill:#81d4fa
     style CW3 fill:#ce93d8
     style CW9 fill:#ce93d8
+    style CW10 fill:#81d4fa
 
     style D1 fill:#4caf50
     style D2 fill:#f44336
