@@ -15,6 +15,7 @@ import (
 	"github.com/voedger/voedger/pkg/appdef/builder"
 	"github.com/voedger/voedger/pkg/coreutils"
 	"github.com/voedger/voedger/pkg/istructs"
+	payloads "github.com/voedger/voedger/pkg/itokens-payloads"
 	"github.com/voedger/voedger/pkg/state"
 	"github.com/voedger/voedger/pkg/sys"
 	"github.com/voedger/voedger/pkg/sys/authnz"
@@ -50,6 +51,51 @@ func TestHostState_RequestContext(t *testing.T) {
 	hostState := newHostState(requestCtx, "ForTest", 10, nil)
 
 	require.Same(requestCtx, hostState.RequestContext())
+}
+
+func TestCommandStateRequestSubject(t *testing.T) {
+	require := require.New(t)
+	for _, tc := range []struct {
+		name     string
+		expected payloads.PrincipalPayload
+	}{
+		{"User", payloads.PrincipalPayload{SubjectKind: istructs.SubjectKind_User, Login: "john.doe@acme.com", ProfileWSID: 42}},
+		{"Device", payloads.PrincipalPayload{SubjectKind: istructs.SubjectKind_Device, Login: "device-1", ProfileWSID: 43}},
+		{"Guest", payloads.PrincipalPayload{SubjectKind: istructs.SubjectKind_User, Login: istructs.SysGuestLogin, ProfileWSID: istructs.GuestWSID}},
+		{"User with null profile", payloads.PrincipalPayload{SubjectKind: istructs.SubjectKind_User, Login: "system"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			subject, token := tc.expected, "original-token"
+			host := ProvideCommandProcessorStateFactory()(t.Context(), nil, state.SimpleWSIDFunc(200), nil, nil,
+				func() payloads.PrincipalPayload { return subject }, func() string { return token }, 1, nil, nil, nil, nil, nil, state.NullOpts, nil)
+			key, err := host.KeyBuilder(sys.Storage_RequestSubject, appdef.NullQName)
+			require.NoError(err)
+			otherKey, err := host.KeyBuilder(sys.Storage_RequestSubject, appdef.NullQName)
+			require.NoError(err)
+			require.True(key.Equals(otherKey))
+			actual, err := host.MustExist(key)
+			require.NoError(err)
+			// Subject identity comes from the payload callback, independently of request Workspace 200
+			require.Equal(tc.expected.Login, actual.AsString(sys.Storage_RequestSubject_Field_Name))
+			require.Equal(int32(tc.expected.SubjectKind), actual.AsInt32(sys.Storage_RequestSubject_Field_Kind))
+			require.Equal(int64(tc.expected.ProfileWSID), actual.AsInt64(sys.Storage_RequestSubject_Field_ProfileWSID))
+			require.Equal(token, actual.AsString(sys.Storage_RequestSubject_Field_Token))
+
+			// Each lookup reads current callbacks without changing the previously returned identity
+			subject = payloads.PrincipalPayload{SubjectKind: istructs.SubjectKind_Device, Login: "next-device", ProfileWSID: 91}
+			token = "next-token"
+			next, err := host.MustExist(key)
+			require.NoError(err)
+			require.Equal("next-device", next.AsString(sys.Storage_RequestSubject_Field_Name))
+			require.Equal(int32(istructs.SubjectKind_Device), next.AsInt32(sys.Storage_RequestSubject_Field_Kind))
+			require.Equal(int64(91), next.AsInt64(sys.Storage_RequestSubject_Field_ProfileWSID))
+			require.Equal("next-token", next.AsString(sys.Storage_RequestSubject_Field_Token))
+			require.Equal(tc.expected.Login, actual.AsString(sys.Storage_RequestSubject_Field_Name))
+			require.Equal(int32(tc.expected.SubjectKind), actual.AsInt32(sys.Storage_RequestSubject_Field_Kind))
+			require.Equal(int64(tc.expected.ProfileWSID), actual.AsInt64(sys.Storage_RequestSubject_Field_ProfileWSID))
+			require.Equal("original-token", actual.AsString(sys.Storage_RequestSubject_Field_Token))
+		})
+	}
 }
 
 func mockedHostStateStructs() istructs.IAppStructs {

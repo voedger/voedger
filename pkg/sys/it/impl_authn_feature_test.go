@@ -15,9 +15,11 @@ import (
 	"github.com/voedger/voedger/pkg/appdef"
 	"github.com/voedger/voedger/pkg/coreutils"
 	"github.com/voedger/voedger/pkg/goutils/httpu"
+	"github.com/voedger/voedger/pkg/iauthnz"
 	"github.com/voedger/voedger/pkg/istructs"
 	payloads "github.com/voedger/voedger/pkg/itokens-payloads"
 	"github.com/voedger/voedger/pkg/registry"
+	"github.com/voedger/voedger/pkg/sys/authnz"
 	it "github.com/voedger/voedger/pkg/vit"
 )
 
@@ -937,6 +939,30 @@ func authnFeatureSignInResult(t *testing.T, vit *it.VIT, login it.Login) map[str
 	return result
 }
 
+// assertRefreshedPrincipalToken checks that a refresh response returns a new principal token
+// with the PrincipalPayload, Application, and issued lifetime of the input token
+func assertRefreshedPrincipalToken(t *testing.T, vit *it.VIT, inputToken string, resp *httpu.HTTPResponse) {
+	t.Helper()
+	require.Equal(t, http.StatusOK, resp.HTTPResp.StatusCode)
+	require.Equal(t, httpu.ContentType_ApplicationJSON, resp.HTTPResp.Header.Get("Content-Type"))
+	result := map[string]any{}
+	require.NoError(t, json.Unmarshal([]byte(resp.Body), &result))
+	newToken := result["principalToken"].(string)
+	require.NotEmpty(t, newToken)
+	require.NotEqual(t, inputToken, newToken)
+	require.Equal(t, 3600.0, result["expiresInSeconds"])
+
+	var expected, actual payloads.PrincipalPayload
+	expectedMetadata, err := vit.ITokens.ValidateToken(inputToken, &expected)
+	require.NoError(t, err)
+	actualMetadata, err := vit.ITokens.ValidateToken(newToken, &actual)
+	require.NoError(t, err)
+	require.Equal(t, float64(expected.ProfileWSID), result["profileWSID"])
+	require.Equal(t, expected, actual)
+	require.Equal(t, expectedMetadata.AppQName, actualMetadata.AppQName)
+	require.Equal(t, expectedMetadata.Duration, actualMetadata.Duration)
+}
+
 func testAuthnPrincipalTokenContract(t *testing.T) {
 	t.Run("authn: scn: Principal token carries authn identity fields: user", func(t *testing.T) {
 		// | subject |
@@ -1003,29 +1029,54 @@ func testAuthnPrincipalTokenContract(t *testing.T) {
 		f.VIT().PostApp(istructs.AppQName_sys_registry, login.PseudoProfileWSID, "q.registry.IssuePrincipalToken", body, it.Expect400("max token TTL hours is 168 hours"))
 	})
 
-	t.Run("authn: scn: Client refreshes a principal token", func(t *testing.T) {
+	t.Run("authn: scn: Client refreshes a principal token: no grants", func(t *testing.T) {
+		// | role_grants                        |
+		// | no grants                          |
 		f := newAuthnFeatureFixture(t)
 		login := f.newLogin("pwd-refresh")
-		// Given Client has a valid principal token
-		principal := f.VIT().SignIn(login)
+		// Given Client has a valid principal token with the default expiration
+		// And the token carries <role_grants>
+		// role_grants = no grants
+		token := f.VIT().SignIn(login).Token
 		f.VIT().TimeAdd(time.Minute)
 		// When Client refreshes the principal token
-		resp := f.VIT().POST("api/v2/apps/test1/app1/auth/refresh", "", httpu.WithAuthorizeBy(principal.Token))
-		require.Equal(t, http.StatusOK, resp.HTTPResp.StatusCode)
-		result := map[string]any{}
-		require.NoError(t, json.Unmarshal([]byte(resp.Body), &result))
-		newToken := result["principalToken"].(string)
+		resp := f.VIT().POST("api/v2/apps/test1/app1/auth/refresh", "", httpu.WithAuthorizeBy(token))
 		// Then the response contains a new principalToken
-		require.NotEmpty(t, newToken)
-		require.NotEqual(t, principal.Token, newToken)
-		payload := payloads.PrincipalPayload{}
-		_, err := f.VIT().ITokens.ValidateToken(newToken, &payload)
+		// And the response profileWSID matches the profileWSID from the input token
+		// And expiresInSeconds matches the default principal token expiration
+		// And the response Content-Type is "application/json"
+		// And the new principalToken has exactly the same decoded PrincipalPayload as the input token
+		// And its Application and issued lifetime remain unchanged
+		assertRefreshedPrincipalToken(t, f.VIT(), token, resp)
+	})
+
+	t.Run("authn: scn: Client refreshes a principal token: owned-by and exact Workspace grants", func(t *testing.T) {
+		// | role_grants                        |
+		// | owned-by and exact Workspace grants |
+		f := newAuthnFeatureFixture(t)
+		login := f.newLogin("pwd-refresh-grants")
+		payload := payloads.PrincipalPayload{
+			Login: login.Name, SubjectKind: istructs.SubjectKind_User, ProfileWSID: f.VIT().SignIn(login).ProfileWSID,
+			Roles: []payloads.RoleType{
+				{Scope: payloads.RoleScopeWorkspacesOwnedBy, WSID: 100, QName: iauthnz.QNameRoleWorkspaceOwner},
+				{Scope: payloads.RoleScopeWorkspace, WSID: 200, QName: iauthnz.QNameRoleWorkspaceOwner},
+			},
+		}
+		// Given Client has a valid principal token with the default expiration
+		// And the token carries <role_grants>
+		// role_grants = owned-by and exact Workspace grants
+		token, err := f.VIT().ITokens.IssueToken(login.AppQName, authnz.DefaultPrincipalTokenExpiration, &payload)
 		require.NoError(t, err)
-		// And the new principalToken preserves the login (canonical), alias, subject kind, and profileWSID from the input token
-		require.Equal(t, login.Name, payload.Login)
-		require.Empty(t, payload.Alias)
-		require.Equal(t, istructs.SubjectKind_User, payload.SubjectKind)
-		require.Equal(t, principal.ProfileWSID, payload.ProfileWSID)
+		f.VIT().TimeAdd(time.Minute)
+		// When Client refreshes the principal token
+		resp := f.VIT().POST("api/v2/apps/test1/app1/auth/refresh", "", httpu.WithAuthorizeBy(token))
+		// Then the response contains a new principalToken
+		// And the response profileWSID matches the profileWSID from the input token
+		// And expiresInSeconds matches the default principal token expiration
+		// And the response Content-Type is "application/json"
+		// And the new principalToken has exactly the same decoded PrincipalPayload as the input token
+		// And its Application and issued lifetime remain unchanged
+		assertRefreshedPrincipalToken(t, f.VIT(), token, resp)
 	})
 
 	t.Run("authn: scn: Principal token carries the canonical login and the active alias: alias", func(t *testing.T) {

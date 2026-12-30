@@ -27,7 +27,7 @@ Roles:
   - `@Client` calls `[q.sys.RefreshPrincipalToken]` with the current `[Principal Token]`; the payload is decoded, the same identity (including the captured `Login` and `Alias`) is re-encoded with the same TTL/AppQName by `[ITokens].IssueToken`, and the new token is returned. Refresh never re-resolves the login or alias and never updates the captured values.
 
 - **`Enrich principal token`**
-  - `@Client` (basic auth, `WorkspaceOwner`) calls `[q.sys.EnrichPrincipalToken]` with the current `[Principal Token]`; the payload is decoded, every runtime-composed `Principal{Kind: Role}` for the request is folded into `PrincipalPayload.Roles` (deduplicated by `RoleType{Scope, WSID, QName}`), and a fresh `[Principal Token]` is minted by `[IAppTokens].IssueToken` with `DefaultPrincipalTokenExpiration`. Enrichment preserves existing grants and appends absent grants; the other identity fields are preserved
+  - The endpoint copies the original validated payload from AuthnResult and adds owned-by grants bound to the request Workspace for the roles outside the `sys` package in its SubjectRoles snapshot, according to the [enrichment rules](./context.md#principaltoken)
 
 - **`Validate principal token`**
   - On every request the authorization subsystem calls `[IAppTokens].ValidateToken(token, &payload)` (via `[Auth boundary]`) to verify the signature, audience, and expiry and to decode `PrincipalPayload` for principal composition (see [arch-authz.md](./arch-authz.md)).
@@ -69,8 +69,12 @@ Payload contract
   - impl: [pkg/sys/authnz/impl_refreshprincipaltoken.go#provideRefreshPrincipalTokenExec](../../../../pkg/sys/authnz/impl_refreshprincipaltoken.go)
 
 - `[q.sys.EnrichPrincipalToken]`
-  - Reads the bearer token from request state via `storages.GetPrincipalTokenFromState`, decodes `PrincipalPayload` through `payloads.GetPrincipalPayload`, and snapshots every `Principal{Kind: Role}` from `args.Workpiece.(processors.IProcessorWorkpiece).GetPrincipals()`. Each new grant retains the principal's WSID and QName and receives `RoleScopeWorkspace` for an API token or `RoleScopeWorkspacesOwnedBy` for a regular token. Grants are appended only when the complete `{Scope, WSID, QName}` is absent, and the token is reissued with `DefaultPrincipalTokenExpiration`
-  - Runs under the existing `WorkspaceOwner` authorization. The input remains the effective-principal list; existing token grants retain their scopes, and newly captured regular-token roles retain current parent-to-child propagation. Repeated enrichment can therefore add grants for another ownership level; source-grant bookkeeping and delegation-policy changes belong to a separate change
+  - Requires the request bearer token, takes AuthnResult from IProcessorWorkpiece, and copies PrincipalPayload with a cloned Roles slice before appending grants
+  - Each role in AuthnResult.SubjectRoles for which `iauthnz.IsSystemRole` is false contributes RoleType{Scope: RoleScopeWorkspacesOwnedBy, WSID: request Workspace, QName}; effective Principals are not used to infer role origin
+  - A `sys` role from SubjectRoles, for example `sys.WorkspaceOwner`, `sys.WorkspaceDevice`, or `sys.System`, contributes no grant
+  - Preserves original grants, including unmatched grants, and appends only tuples absent under [RoleGrant equality](./context.md#rolegrant)
+  - GlobalRoles, built-in roles, token grants, and derived roles alone produce no additions; API-token authentication supplies no SubjectRoles and enrichment preserves its existing grants without additions
+  - Runs under the existing endpoint authorization and reissues with DefaultPrincipalTokenExpiration; application binding, Subject identity claims, Alias, GlobalRoles, and token kind remain unchanged
   - impl: [pkg/sys/authnz/impl_enrichprincipaltoken.go#provideExecQryEnrichPrincipalToken](../../../../pkg/sys/authnz/impl_enrichprincipaltoken.go)
   - decl: [pkg/sys/sys.vsql#EnrichPrincipalToken](../../../../pkg/sys/sys.vsql)
 
@@ -171,14 +175,18 @@ The `Login` and `Alias` fields are taken verbatim from the decoded payload and a
 ```text
 @Client POST q.sys.EnrichPrincipalToken (Authorization: Bearer <current token>, WorkspaceOwner)
   -> [q.sys.EnrichPrincipalToken]
-       -> storages.GetPrincipalTokenFromState(state) -> current token
-       -> payloads.GetPrincipalPayload(appTokens, token) -> decode payload and normalize scopes
-       -> for each Principal{Kind: Role} in IProcessorWorkpiece.GetPrincipals():
-            Scope = RoleScopeWorkspace if IsAPIToken, otherwise RoleScopeWorkspacesOwnedBy
-            append RoleType{Scope, WSID: Principal.WSID, QName: Principal.QName} if absent
-       -> [IAppTokens].IssueToken(DefaultPrincipalTokenExpiration, &payload)
+       -> require a nonempty bearer token in request state
+       -> read AuthnResult (PrincipalPayload, Principals, SubjectRoles) from the request workpiece
+       -> copy PrincipalPayload and clone its Roles slice
+       -> for each role in SubjectRoles:
+            skip the role if iauthnz.IsSystemRole(role)
+            construct an owned-by grant with RoleScopeWorkspacesOwnedBy and the request Workspace
+            append only if absent under RoleGrant equality
+       -> [IAppTokens].IssueToken(DefaultPrincipalTokenExpiration, &copy)
   -> @Client: EnrichedToken
 ```
+
+The endpoint does not reauthenticate, reread Subject records, recheck Device eligibility, or mutate the workpiece's original PrincipalPayload. Added grants apply in the immediate children of the request Workspace and not in the request Workspace itself, where the Subjects supply the same roles on each request. Original grants keep their scope and binding. Repeated enrichment follows the [PrincipalToken enrichment rules](./context.md#principaltoken).
 
 ### Validate principal token
 
@@ -200,8 +208,9 @@ The `IsAPIToken` branch of principal composition is documented in [arch-authz.md
 
 ### Versioning and compatibility
 
-- Every trusted issuer of regular tokens with `RoleScopeWorkspace` grants requires all nodes that validate those tokens to support this combination and all refresh and enrichment nodes to preserve explicit scopes before issuance begins
-- Every API-token conversion and enrichment path retains its existing scope selection policy; trusted regular-token issuance can additionally carry exact-Workspace grants as defined by the [auth model](./context.md#principaltoken)
+- Every enrichment request preserves initial grants and emits only owned-by additions for the roles outside the `sys` package in the request's SubjectRoles snapshot; API-token enrichment has no additions
+- During a rolling update, a node without this change can still issue the earlier, wider grants for every effective role, including `sys` roles and roles from carried grants: owned-by grants in regular tokens and exact-Workspace grants in API tokens. Those tokens stay valid until they expire, and refresh preserves them
+- Every trusted issuer of regular tokens with exact-Workspace grants requires all relevant authentication nodes to honor explicit scopes and refresh and enrichment nodes to preserve them before issuance begins
 - Every principal-token validation path uses the shared payload validation hook, including authentication, refresh, and enrichment
 
-Legacy tokens without a Scope claim retain the token-kind defaults specified in the payload contract. Omitting Scope remains compatible only with API-token exact-Workspace grants and regular-token owned-by grants. Dropping Scope from a regular-token exact-Workspace grant changes its meaning to owned-by; scope-preserving serialization alone is also insufficient when a validator still ignores exact-Workspace grants on regular tokens. Deploy support across the relevant validation, refresh, and enrichment nodes before issuing this combination. Incompatible nodes must not process these tokens while they remain valid, including during rollback.
+Legacy tokens without Scope retain the token-kind defaults in the payload contract. Omitting Scope remains compatible with API-token exact-Workspace grants and regular-token owned-by grants. Older validators may ignore regular-token exact grants or interpret them as owned-by grants, and older refresh or enrichment nodes that drop Scope can turn exact grants into owned-by grants through legacy inference. Scope-aware authentication and scope-preserving serialization are both required; enrichment nodes must also apply the Subject-role policy above so that they add owned-by grants only for Subject roles outside the `sys` package. Incompatible nodes must not process these tokens while they remain valid, including during rollback.

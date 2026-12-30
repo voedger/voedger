@@ -7,20 +7,22 @@ package oldacl
 import (
 	"fmt"
 
+	payloads "github.com/voedger/voedger/pkg/itokens-payloads"
+
 	"github.com/voedger/voedger/pkg/appdef"
 	"github.com/voedger/voedger/pkg/goutils/logger"
 	"github.com/voedger/voedger/pkg/iauthnz"
 	"github.com/voedger/voedger/pkg/istructs"
 )
 
-func IsOperationAllowed(opKind appdef.OperationKind, qName appdef.QName, fields []string, principals []iauthnz.Principal) bool {
+func IsOperationAllowed(opKind appdef.OperationKind, qName appdef.QName, fields []string, principals []iauthnz.Principal, payload payloads.PrincipalPayload) bool {
 	policy := appdef.PolicyKind_Deny
 	var lastDenyingACElem ACElem
 	for _, acElem := range defaultACL {
 		if matchOrNotSpecified_OpKinds(acElem.pattern.opKindsPattern, opKind) &&
 			matchOrNotSpecified_QNames(acElem.pattern.qNamesPattern, qName) &&
 			matchOrNotSpecified_Fields(acElem.pattern.fieldsPattern, fields) &&
-			matchOrNotSpecified_Principals(acElem.pattern.principalsPattern, principals) {
+			matchOrNotSpecified_Principals(acElem.pattern.principalsPattern, principals, payload) {
 			if policy = acElem.policy; policy == appdef.PolicyKind_Deny {
 				lastDenyingACElem = acElem
 			}
@@ -53,7 +55,7 @@ var defaultACL = ACL{
 	{
 		desc: "allowed to sys.Guest login, i.e. without principal token at all",
 		pattern: PatternType{
-			principalsPattern: [][]iauthnz.Principal{{{Kind: iauthnz.PrincipalKind_User, WSID: istructs.GuestWSID}}},
+			principalsPattern: [][]iauthnz.Principal{{{Kind: iauthnz.PrincipalKind_User, Name: istructs.SysGuestLogin}}},
 			qNamesPattern: []appdef.QName{
 				qNameCmdProvideCertificatePart, qNameCmdProvideCertificate, qNameQryGetCustomerStatus,
 				qNameCmdFiscalizeDocument, qNameQryFiscalizationResultStatus, qNameCmdCreateExport, qNameQryExportStatus, qNameQryValidateDocument},

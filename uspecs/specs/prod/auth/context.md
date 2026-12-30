@@ -89,13 +89,14 @@ Downstream:
 
 Provider:
 
-- Contract: validates a presented PrincipalToken and returns Principal values plus the ProfileWorkspace identifier
+- Contract: validates a presented `PrincipalToken`, or establishes the reserved Guest identity when no token is presented, and returns `AuthnResult` containing the original payload, effective `Principal` values, and the roles that Subjects assign to the caller in the request Workspace
+- Context: the request supplies the target Application and Workspace; these identify the authorization context independently of the token identity and the Workspace references in `RoleGrant`
 - Supporting design: [auth context architecture](./arch.md)
 
 Consumers:
 
 - 📦 apps
-  - Uses the returned principals as inputs to application ACL evaluation
+  - Uses effective `Principal` values for application ACL evaluation and System checks, the original payload for RequestSubject and identity logging, and the original payload plus Subject roles for token enrichment
 
 #### auth: authentication API (ohs)
 
@@ -256,6 +257,10 @@ Invariants:
 - Canonical Login disablement does not change membership state or roles.
 - Access through an active LoginAlias or an existing PrincipalToken continues while the canonical Login is `Disabled`.
 - Re-enabling the canonical Login restores its canonical entry operations without recreating memberships.
+- Membership roles apply in `workspace_id`, the Workspace containing the assignment
+- `sys.Subject.ProfileWSID` references the member identity's ProfileWorkspace; it does not select a Workspace in which to grant a role
+- A membership in a foreign Workspace can authorize that Workspace without a carried grant; enrichment in another Workspace does not capture the foreign assignment
+- Enrichment in `workspace_id` can make the membership roles outside the `sys` package apply in the immediate children of that Workspace; see the [PrincipalToken enrichment rules](#principaltoken)
 
 ### ERD
 
@@ -294,6 +299,29 @@ erDiagram
 
 ### Value Objects
 
+#### AuthnResult
+
+The request-local result of authentication, consumed within its target Application and Workspace.
+
+| Field           | Type                     | Description                                                                                                                             |
+| --------------- | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `payload`       | `PrincipalToken` payload | Validated original claims, including Subject identity and original RoleGrant values                                                     |
+| `principals`    | `list<Principal>`        | Effective authorization inputs for this request                                                                                         |
+| `subject_roles` | `set<string>`            | Distinct qualified role names that active Subjects in the request Workspace assign to the canonical Login, the captured Alias, or Guest |
+
+Invariants:
+
+- Successful token authentication returns the original decoded payload with legacy scopes normalized by validation; composition does not add or rewrite grants in it
+- Subject kind, canonical Login, Alias, and ProfileWorkspace remain available even when API-token or System composition omits User or Device Principals
+- Anonymous requests use a Guest payload with User kind, canonical Login `sys.Guest`, ProfileWorkspace `GuestWSID`, and no token grants; this synthetic identity does not represent a validated bearer token
+- A LoginAlias may resolve Subject-role assignments but does not replace the canonical Login
+- `subject_roles` is recorded independently of effective-Principal deduplication, so a Subject role stays in it when a carried grant or another source also supplies that role
+- A role supplied only by a carried `RoleGrant`, GlobalRoles, ownership, Device eligibility, or the derived System role can be effective for authorization without appearing in `subject_roles`
+- `subject_roles` keeps `sys` roles that a Subject assigns; the [PrincipalToken enrichment rules](#principaltoken) decide which of them produce grants
+- API-token authentication skips Subject lookup, so API-token results have no `subject_roles`
+- The target Application and Workspace stay in request context; ProfileWorkspace identifies the Subject, while profile and Workspace ownership rules determine the resulting effective roles
+- Failed authentication returns no usable partial result
+
 #### CanonicalLoginEnablement
 
 The reversible availability state of a Login's canonical SignInIdentifier.
@@ -316,15 +344,22 @@ Fields:
 
 #### Principal
 
-An authenticated identity or role used as input to authorization.
+An effective authorization input evaluated only in the current request Application and Workspace.
 
 Fields:
 
-| Field          | Type                             | Description                                              |
-| -------------- | -------------------------------- | -------------------------------------------------------- |
-| `kind`         | `enum(User, Device, Role, Host)` | Principal category                                       |
-| `name`         | `string`                         | Login, role, or host name represented by the Principal   |
-| `workspace_id` | `string?`                        | Workspace scope when the Principal is workspace-specific |
+| Field  | Type                                    | Description                                                                         |
+| ------ | --------------------------------------- | ----------------------------------------------------------------------------------- |
+| `kind` | `enum(User, Device, Role, Host, Group)` | Principal category                                                                  |
+| `name` | `string`                                | Login of a User, qualified role name of a Role, or Host address; empty for a Device |
+| `id`   | `string?`                               | Group identifier when relevant                                                      |
+
+Invariants:
+
+- `Principal` has no Workspace identifier; neither a role's source Workspace nor a Subject's ProfileWorkspace forms part of its value or equality
+- Effective Principals are valid only within the request context that produced them and are not transferable authorization inputs for another Application or Workspace
+- The original token payload provides identity independently of whether composition emits a User or Device Principal
+- Effective Principals alone do not determine enrichment additions; `AuthnResult.subject_roles` supplies the candidate role names while original grants remain in the payload
 
 #### PrincipalToken
 
@@ -352,6 +387,38 @@ Invariants:
 - Regular User and Device tokens can carry both `RoleScopeWorkspace` and `RoleScopeWorkspacesOwnedBy` grants
 - API tokens retain restricted principal composition, applying only matching `RoleScopeWorkspace` grants alongside the authenticated-user role
 - Legacy tokens without explicit role scopes retain the scope implied by their original token kind
+- Renewal preserves the original identity claims, GlobalRoles, token kind, and every grant's scope and Workspace binding
+
+Enrichment rules:
+
+- Enrichment requires a valid bearer token and the endpoint's existing authorization
+- Enrichment copies the original payload and preserves all carried grants, including grants that did not apply to this request
+- For a regular token, each role in `AuthnResult.subject_roles` outside the `sys` package proposes a grant with its qualified role name, `RoleScopeWorkspacesOwnedBy`, and the request Workspace identifier
+- A `sys` role proposes no grant even when a Subject assigns it, for example `sys.WorkspaceOwner`, `sys.WorkspaceAdmin`, `sys.WorkspaceDevice`, or `sys.System`; it stays effective in the request Workspace through the Subject
+- A new grant applies in each Workspace whose immediate owner is the request Workspace, including children created after enrichment; it does not apply in the request Workspace itself or in its grandchildren
+- Roles from other sources propose no grant, as the table below shows; authorization to call the endpoint does not make an effective role a candidate
+- A Subject role still proposes a grant when a carried grant or another source also supplies the same role
+- Re-enrichment in a child Workspace cannot pass a carried role to the children of that child unless a Subject in that child assigns the role
+- Carried exact-Workspace grants retain their target when enrichment occurs elsewhere; they do not acquire access to the target's parent or children
+- API-token enrichment preserves the original identity and grant claims without additions, because API-token authentication reads no Subjects
+- Proposed additions are appended only when absent under [RoleGrant equality](#rolegrant); existing duplicate entries are preserved, and a shared role name does not merge grants with different scopes or Workspace bindings
+- Repeated enrichment in one Workspace with unchanged Subjects is idempotent
+- Subject identity claims, canonical Login, Alias, GlobalRoles, and token kind are preserved
+- A grant added by enrichment does not follow later Subject changes: it stays in the token after the Subject is deactivated or its roles change, and refresh preserves it
+
+For regular tokens, each role source contributes to enrichment as follows:
+
+| Role source                                                                                                        | Grant added by enrichment                                         |
+| ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
+| Role outside the `sys` package that an active Subject in the request Workspace assigns to canonical Login or Alias | `{RoleScopeWorkspacesOwnedBy, request Workspace, qualified role}` |
+| `sys` role that an active Subject assigns                                                                          | None                                                              |
+| `PrincipalToken.global_roles`                                                                                      | None                                                              |
+| Profile ownership or Workspace ownership, including ownership-derived `sys.WorkspaceOwner`                         | None                                                              |
+| Device eligibility                                                                                                 | None                                                              |
+| Derived `sys.System` role                                                                                          | None                                                              |
+| Matching carried `RoleGrant`                                                                                       | None                                                              |
+| Authentication markers, including `sys.AuthenticatedUser` and `sys.Anonymous`                                      | None                                                              |
+| ACL inheritance or legacy role expansion                                                                           | None                                                              |
 
 #### RoleGrant
 
@@ -375,7 +442,7 @@ An integer discriminator defining the meaning of the Workspace reference carried
 
 Values:
 
-- `RoleScopeWorkspacesOwnedBy = 0` - the role is emitted in each Workspace whose immediate owner is the referenced Workspace
+- `RoleScopeWorkspacesOwnedBy = 0` - the role is emitted in each Workspace whose immediate owner is the referenced Workspace; applicability follows one ownership edge and does not recurse into grandchildren
 - `RoleScopeWorkspace = 1` - the role applies only to the referenced Workspace
 
 #### RoleSet

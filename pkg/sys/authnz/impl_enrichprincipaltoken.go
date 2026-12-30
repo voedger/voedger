@@ -6,28 +6,19 @@ package authnz
 
 import (
 	"context"
+	"slices"
 
 	"github.com/voedger/voedger/pkg/iauthnz"
 	"github.com/voedger/voedger/pkg/istructs"
 	"github.com/voedger/voedger/pkg/istructsmem"
+	"github.com/voedger/voedger/pkg/itokens"
 	payloads "github.com/voedger/voedger/pkg/itokens-payloads"
 	"github.com/voedger/voedger/pkg/processors"
 	"github.com/voedger/voedger/pkg/sys/storages"
-
-	"slices"
 )
 
-type enrichPrincipalTokenRR struct {
-	istructs.NullObject
-	enrichedToken string
-}
-
-func (r *enrichPrincipalTokenRR) AsString(string) string {
-	return r.enrichedToken
-}
-
-// targetApp/parentWS/q.sys.EnrichPrincipalToken
-// basic auth, WorkspaceOwner
+// targetApp/requestWS/q.sys.EnrichPrincipalToken
+// bearer token; WorkspaceOwner or a role with an explicit EXECUTE grant
 func provideExecQryEnrichPrincipalToken(atf payloads.IAppTokensFactory) istructsmem.ExecQueryClosure {
 	return func(_ context.Context, args istructs.ExecQueryArgs, callback istructs.ExecQueryCallback) (err error) {
 		appTokens := atf.New(args.State.App())
@@ -37,24 +28,23 @@ func provideExecQryEnrichPrincipalToken(atf payloads.IAppTokensFactory) istructs
 			return err
 		}
 
-		principalPayload, err := payloads.GetPrincipalPayload(appTokens, principalToken)
-		if err != nil {
-			return err
+		if principalToken == "" {
+			return itokens.ErrInvalidToken
 		}
+		result := args.Workpiece.(processors.IProcessorWorkpiece).GetAuthnResult()
+		principalPayload := result.PrincipalPayload
+		principalPayload.Roles = slices.Clone(principalPayload.Roles)
 
-		scope := payloads.RoleScopeWorkspacesOwnedBy
-		if principalPayload.IsAPIToken {
-			scope = payloads.RoleScopeWorkspace
-		}
-		principals := args.Workpiece.(processors.IProcessorWorkpiece).GetPrincipals()
-		for _, prn := range principals {
-			if prn.Kind != iauthnz.PrincipalKind_Role {
+		// Subject roles outside sys apply in the immediate children of the request Workspace
+		// API-token authentication supplies no SubjectRoles, so an API token gets no additions
+		for _, role := range result.SubjectRoles {
+			if iauthnz.IsSystemRole(role) {
 				continue
 			}
 			newRole := payloads.RoleType{
-				Scope: scope,
-				WSID:  prn.WSID,
-				QName: prn.QName,
+				Scope: payloads.RoleScopeWorkspacesOwnedBy,
+				WSID:  args.WSID,
+				QName: role,
 			}
 			if !slices.Contains(principalPayload.Roles, newRole) {
 				principalPayload.Roles = append(principalPayload.Roles, newRole)
@@ -65,6 +55,6 @@ func provideExecQryEnrichPrincipalToken(atf payloads.IAppTokensFactory) istructs
 		if err != nil {
 			return err
 		}
-		return callback(&enrichPrincipalTokenRR{enrichedToken: enrichedToken})
+		return callback(&issuePrincipalTokenRR{principalToken: enrichedToken})
 	}
 }

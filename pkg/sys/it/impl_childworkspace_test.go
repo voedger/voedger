@@ -5,8 +5,8 @@
 package sys_it
 
 import (
-	"encoding/json"
 	"fmt"
+	"net/http"
 	"testing"
 	"time"
 
@@ -18,6 +18,7 @@ import (
 	"github.com/voedger/voedger/pkg/iauthnzimpl"
 	"github.com/voedger/voedger/pkg/istructs"
 	payloads "github.com/voedger/voedger/pkg/itokens-payloads"
+	"github.com/voedger/voedger/pkg/itokensjwt"
 	it "github.com/voedger/voedger/pkg/vit"
 )
 
@@ -92,6 +93,9 @@ func TestForeignAuthorization(t *testing.T) {
 	vit := it.NewVIT(t, &it.SharedConfig_App1)
 	defer vit.TearDown()
 
+	// SpecialAPITokenRole plays test.manager of the token-enrichment scenarios
+	specialAPITokenRole := appdef.NewQName("app1pkg", "SpecialAPITokenRole")
+
 	// sign up a new login
 	newLoginName := vit.NextName()
 	newLogin := vit.SignUp(newLoginName, "1", istructs.AppQName_test1_app1)
@@ -128,77 +132,206 @@ func TestForeignAuthorization(t *testing.T) {
 		vit.PostWS(parentWS, "c.sys.CUD", cudBody, httpu.WithAuthorizeBy(newPrn.Token), httpu.Expect403())
 	})
 
-	t.Run("enrich principal token", func(t *testing.T) {
-		// 403 forbidden on try to execute a stricted operation in the child workspace using the non-enriched token
-		body = `{"cuds": [{"fields": {"sys.ID": 1,"sys.QName": "app1pkg.articles","name": "cola","article_manual": 1,"article_hash": 2,"hideonhold": 3,"time_active": 4,"control_active": 5}}]}`
-		vit.PostWS(childWS, "c.sys.CUD", body, httpu.Expect403())
+	t.Run("token-enrichment: scn: Token enrichment allows work in a foreign child Workspace of the member's Workspace", func(t *testing.T) {
+		// Given the ProfileWorkspace of User Login "bob" owns Workspace 100
+		// The owner of the shared test_ws plays bob
+		ws100 := parentWS
+		// And Workspace 100 owns Workspace 200, and Workspace 200 owns Workspace 300
+		ws200 := createChildWorkspace(vit, ws100)
+		ws300 := createChildWorkspace(vit, ws200)
+		// And User Login "alice" has a regular PrincipalToken with no RoleGrants
+		alice := vit.SignIn(vit.SignUp(vit.NextName(), "1", istructs.AppQName_test1_app1))
+		original, _ := decodePrincipalToken(t, require, vit, alice.Token)
+		require.Empty(original.Roles)
+		// And an active Subject in Workspace 100 assigns test.manager to "alice"
+		subjectID := createSubject(vit, ws100, alice.Name, alice.ProfileWSID, specialAPITokenRole)
+		// The Subject is the only source of alice's access to Workspace 100
+		readArticlesExpecting(vit, ws100, alice.Token, http.StatusOK)
 
-		// create cdoc.sys.Subject with a role the custom func execution could be authorized with
-		body = fmt.Sprintf(`{"cuds": [{"fields": {"sys.ID": 1,"sys.QName": "sys.Subject","Login": "login","SubjectKind":%d,"Roles": %q,"ProfileWSID":%d}}]}`,
-			istructs.SubjectKind_User, iauthnz.QNameRoleWorkspaceOwner, newPrn.ProfileWSID)
-		vit.PostWS(parentWS, "c.sys.CUD", body)
+		// When Client sends these requests in order, waiting for each response:
+		// | Request | Workspace | Operation                         | Token    | Save token as |
+		// | 1       | 200       | q.sys.Collection of test.articles | original |               |
+		// Then the responses are:
+		// | Request | Status        |
+		// | 1       | 403 Forbidden |
+		readArticlesExpecting(vit, ws200, alice.Token, http.StatusForbidden)
+		// When Client sends these requests in order, waiting for each response:
+		// | Request | Workspace | Operation                         | Token    | Save token as |
+		// | 2       | 100       | q.sys.EnrichPrincipalToken        | original | enriched      |
+		// Then the responses are:
+		// | Request | Status        |
+		// | 2       | 200 OK        |
+		enrichedToken := enrichPrincipalToken(vit, ws100, alice.Name, alice.Token)
+		// When Client sends these requests in order, waiting for each response:
+		// | Request | Workspace | Operation                         | Token    | Save token as |
+		// | 3       | 200       | q.sys.Collection of test.articles | enriched |               |
+		// Then the responses are:
+		// | Request | Status        |
+		// | 3       | 200 OK        |
+		readArticlesExpecting(vit, ws200, enrichedToken, http.StatusOK)
+		// When Client sends these requests in order, waiting for each response:
+		// | Request | Workspace | Operation                         | Token    | Save token as |
+		// | 4       | 300       | q.sys.Collection of test.articles | enriched |               |
+		// Then the responses are:
+		// | Request | Status        |
+		// | 4       | 403 Forbidden |
+		readArticlesExpecting(vit, ws300, enrichedToken, http.StatusForbidden)
 
-		// enrich the principal token in the parentWS
-		// basic auth
-		body = `{"args":{"Login":"login"},"elements":[{"fields":["EnrichedToken"]}]}`
-		resp := vit.PostWS(parentWS, "q.sys.EnrichPrincipalToken", body)
-		enrichedToken := resp.SectionRow()[0].(string)
+		// And the enriched token has the original decoded PrincipalPayload plus only {Scope: RoleScopeWorkspacesOwnedBy, WSID: 100, QName: test.manager}
+		enriched, enrichedMetadata := decodeScopedPrincipalToken(t, require, vit, enrichedToken)
+		expected := original
+		expected.Roles = []payloads.RoleType{{Scope: payloads.RoleScopeWorkspacesOwnedBy, WSID: ws100.WSID, QName: specialAPITokenRole}}
+		require.Equal(expected, enriched)
 
-		// ok to execute a stricted operation in the child workspace using the enriched token
-		// expect no errors
-		body = `{"cuds": [{"fields": {"sys.ID": 1,"sys.QName": "app1pkg.articles","name": "cola","article_manual": 1,"article_hash": 2,"hideonhold": 3,"time_active": 4,"control_active": 5}}]}`
-		vit.PostWS(childWS, "c.sys.CUD", body, httpu.WithAuthorizeBy(enrichedToken))
-		enrichedPrincipalPayload, enrichedGenericPayload := decodeScopedPrincipalToken(t, require, vit, enrichedToken)
-		require.Contains(enrichedPrincipalPayload.Roles, payloads.RoleType{
-			Scope: payloads.RoleScopeWorkspacesOwnedBy, WSID: parentWS.WSID, QName: iauthnz.QNameRoleWorkspaceOwner,
-		})
-		for _, role := range enrichedPrincipalPayload.Roles {
-			require.Equal(payloads.RoleScopeWorkspacesOwnedBy, role.Scope)
-		}
-
-		enrichBody := `{"args":{"Login":"login"},"elements":[{"fields":["EnrichedToken"]}]}`
-		repeatedToken := vit.PostWS(parentWS, "q.sys.EnrichPrincipalToken", enrichBody,
-			httpu.WithAuthorizeBy(enrichedToken)).SectionRow()[0].(string)
-		repeatedPayload, _ := decodeScopedPrincipalToken(t, require, vit, repeatedToken)
-		require.Equal(enrichedPrincipalPayload, repeatedPayload)
-
+		// Deactivation of the Subject ends access to Workspace 100 but does not change the grant that enrichment added
+		vit.PostWSSys(ws100, "c.sys.CUD", fmt.Sprintf(`{"cuds": [{"sys.ID": %d,"fields": {"sys.IsActive": false}}]}`, subjectID))
 		refreshBody := `{"args":{},"elements":[{"fields":["NewPrincipalToken"]}]}`
-		refreshedToken := vit.PostProfile(parentWS.Owner, "q.sys.RefreshPrincipalToken", refreshBody,
-			httpu.WithAuthorizeBy(repeatedToken)).SectionRow()[0].(string)
-		refreshedPayload, refreshedMetadata := decodeScopedPrincipalToken(t, require, vit, refreshedToken)
-		require.Equal(repeatedPayload, refreshedPayload)
-		require.Equal(enrichedGenericPayload.AppQName, refreshedMetadata.AppQName)
-		require.Equal(enrichedGenericPayload.Duration, refreshedMetadata.Duration)
-		vit.PostWS(childWS, "c.sys.CUD", body, httpu.WithAuthorizeBy(refreshedToken))
+		refreshedToken := vit.PostProfile(alice, "q.sys.RefreshPrincipalToken", refreshBody,
+			httpu.WithAuthorizeBy(enrichedToken)).SectionRow()[0].(string)
+		refreshed, refreshedMetadata := decodeScopedPrincipalToken(t, require, vit, refreshedToken)
+		require.Equal(enriched, refreshed)
+		require.Equal(enrichedMetadata.AppQName, refreshedMetadata.AppQName)
+		require.Equal(enrichedMetadata.Duration, refreshedMetadata.Duration)
+		for _, token := range []string{alice.Token, enrichedToken, refreshedToken} {
+			readArticlesExpecting(vit, ws100, token, http.StatusForbidden)
+		}
+		for _, token := range []string{enrichedToken, refreshedToken} {
+			readArticlesExpecting(vit, ws200, token, http.StatusOK)
+			readArticlesExpecting(vit, ws300, token, http.StatusForbidden)
+		}
+	})
 
-		grandchildName := vit.NextName()
-		grandchildBody, err := json.Marshal(map[string]any{"args": map[string]any{
-			"WSName": grandchildName, "WSKind": "app1pkg.test_ws",
-			"WSKindInitializationData": `{"IntFld":10}`, "WSClusterID": 1,
-		}})
-		require.NoError(err)
-		vit.PostWS(childWS, "c.sys.InitChildWorkspace", string(grandchildBody), httpu.WithAuthorizeBy(refreshedToken))
-		grandchildWS := vit.WaitForChildWorkspace(childWS, grandchildName, httpu.WithAuthorizeBy(refreshedToken))
-		vit.PostWS(grandchildWS, "c.sys.CUD", body, httpu.WithAuthorizeBy(refreshedToken), httpu.Expect403())
-		nextToken := vit.PostWS(childWS, "q.sys.EnrichPrincipalToken", enrichBody,
-			httpu.WithAuthorizeBy(refreshedToken)).SectionRow()[0].(string)
-		nextPayload, _ := decodeScopedPrincipalToken(t, require, vit, nextToken)
-		require.Subset(nextPayload.Roles, refreshedPayload.Roles)
-		require.Contains(nextPayload.Roles, payloads.RoleType{
-			Scope: payloads.RoleScopeWorkspacesOwnedBy, WSID: childWS.WSID, QName: iauthnz.QNameRoleWorkspaceOwner,
+	t.Run("token-enrichment: scn: Enrichment adds no grant for a sys role or a role from another source: Workspace ownership", func(t *testing.T) {
+		// | source                                                     |
+		// | Workspace ownership through ProfileWSID 100                |
+		// Given Workspace 100 owns Workspace 200
+		ws200 := createChildWorkspace(vit, parentWS)
+		// And a valid regular PrincipalToken is authorized in Workspace 200 only through <source>
+		// source = Workspace ownership through ProfileWSID 100
+		// The ProfileWSID of the token is the WSID of Workspace 100, so ownership makes the User WorkspaceOwner in Workspace 200
+		token := issueApp1PrincipalToken(t, require, vit, payloads.PrincipalPayload{
+			Login: vit.NextName(), SubjectKind: istructs.SubjectKind_User, ProfileWSID: parentWS.WSID,
 		})
-		vit.PostWS(grandchildWS, "c.sys.CUD", body, httpu.WithAuthorizeBy(nextToken))
+		testEnrichmentAddsNoGrant(t, require, vit, ws200, token)
+	})
+
+	t.Run("token-enrichment: scn: Enrichment adds no grant for a sys role or a role from another source: GlobalRoles", func(t *testing.T) {
+		// | source                                                     |
+		// | GlobalRoles [sys.WorkspaceOwner]                           |
+		// Given Workspace 100 owns Workspace 200
+		ws200 := createChildWorkspace(vit, parentWS)
+		// And a valid regular PrincipalToken is authorized in Workspace 200 only through <source>
+		// source = GlobalRoles [sys.WorkspaceOwner]
+		token := issueApp1PrincipalToken(t, require, vit, payloads.PrincipalPayload{
+			Login: vit.NextName(), SubjectKind: istructs.SubjectKind_User, ProfileWSID: unrelatedProfileWSID,
+			GlobalRoles: []appdef.QName{iauthnz.QNameRoleWorkspaceOwner},
+		})
+		testEnrichmentAddsNoGrant(t, require, vit, ws200, token)
+	})
+
+	t.Run("token-enrichment: scn: Enrichment adds no grant for a sys role or a role from another source: Subject sys.System", func(t *testing.T) {
+		// | source                                                     |
+		// | an active Subject in Workspace 200 that assigns sys.System |
+		// Given Workspace 100 owns Workspace 200
+		ws200 := createChildWorkspace(vit, parentWS)
+		// And a valid regular PrincipalToken is authorized in Workspace 200 only through <source>
+		// source = an active Subject in Workspace 200 that assigns sys.System
+		login := vit.NextName()
+		token := issueApp1PrincipalToken(t, require, vit, payloads.PrincipalPayload{
+			Login: login, SubjectKind: istructs.SubjectKind_User, ProfileWSID: unrelatedProfileWSID,
+		})
+		createSubject(vit, ws200, login, unrelatedProfileWSID, iauthnz.QNameRoleSystem)
+		enrichedToken := testEnrichmentAddsNoGrant(t, require, vit, ws200, token)
+
+		// The System role from the Subject gives the enriched token no access in a child of Workspace 200
+		childOf200 := createChildWorkspace(vit, ws200)
+		readArticlesExpecting(vit, childOf200, enrichedToken, http.StatusForbidden)
+	})
+
+	t.Run("token-enrichment: scn: Enrichment adds no grant for a sys role or a role from another source: Device eligibility", func(t *testing.T) {
+		// | source                                                     |
+		// | Device eligibility of a Device token                       |
+		// Given Workspace 100 owns Workspace 200
+		ws200 := createChildWorkspace(vit, parentWS)
+		// And a valid regular PrincipalToken is authorized in Workspace 200 only through <source>
+		// source = Device eligibility of a Device token
+		// The test application allows Devices in every Workspace
+		token := issueApp1PrincipalToken(t, require, vit, payloads.PrincipalPayload{
+			Login: vit.NextName(), SubjectKind: istructs.SubjectKind_Device, ProfileWSID: unrelatedProfileWSID,
+		})
+		testEnrichmentAddsNoGrant(t, require, vit, ws200, token)
+	})
+
+	t.Run("token-enrichment: scn: Enrichment adds no grant for a sys role or a role from another source: System identity", func(t *testing.T) {
+		// | source                                                     |
+		// | the System identity with ProfileWSID NullWSID              |
+		// Given Workspace 100 owns Workspace 200
+		ws200 := createChildWorkspace(vit, parentWS)
+		// And a valid regular PrincipalToken is authorized in Workspace 200 only through <source>
+		// source = the System identity with ProfileWSID NullWSID
+		token := vit.GetSystemPrincipal(istructs.AppQName_test1_app1).Token
+		testEnrichmentAddsNoGrant(t, require, vit, ws200, token)
+	})
+
+	t.Run("token-enrichment: scn: Re-enrichment in a child does not pass a carried role to the grandchildren: RoleScopeWorkspacesOwnedBy explicit", func(t *testing.T) {
+		// | scope                      | grant_wsid | scope_encoding |
+		// | RoleScopeWorkspacesOwnedBy | 100        | explicit       |
+		// Given Workspace 100 owns Workspace 200, and Workspace 200 owns Workspace 300
+		ws200 := createChildWorkspace(vit, parentWS)
+		ws300 := createChildWorkspace(vit, ws200)
+		// And a valid regular User token with ProfileWSID 42 carries only this RoleGrant:
+		// | Scope   | WSID         | QName        |
+		// | <scope> | <grant_wsid> | test.manager |
+		// scope = RoleScopeWorkspacesOwnedBy
+		// grant_wsid = 100
+		grant := payloads.RoleType{Scope: payloads.RoleScopeWorkspacesOwnedBy, WSID: parentWS.WSID, QName: specialAPITokenRole}
+		// And the grant's Scope field is <scope_encoding>
+		// scope_encoding = explicit
+		testReEnrichmentDoesNotReachGrandchild(t, require, vit, ws200, ws300, grant, false)
+	})
+
+	t.Run("token-enrichment: scn: Re-enrichment in a child does not pass a carried role to the grandchildren: RoleScopeWorkspacesOwnedBy absent", func(t *testing.T) {
+		// | scope                      | grant_wsid | scope_encoding |
+		// | RoleScopeWorkspacesOwnedBy | 100        | absent         |
+		// Given Workspace 100 owns Workspace 200, and Workspace 200 owns Workspace 300
+		ws200 := createChildWorkspace(vit, parentWS)
+		ws300 := createChildWorkspace(vit, ws200)
+		// And a valid regular User token with ProfileWSID 42 carries only this RoleGrant:
+		// | Scope   | WSID         | QName        |
+		// | <scope> | <grant_wsid> | test.manager |
+		// scope = RoleScopeWorkspacesOwnedBy
+		// grant_wsid = 100
+		grant := payloads.RoleType{Scope: payloads.RoleScopeWorkspacesOwnedBy, WSID: parentWS.WSID, QName: specialAPITokenRole}
+		// And the grant's Scope field is <scope_encoding>
+		// scope_encoding = absent
+		testReEnrichmentDoesNotReachGrandchild(t, require, vit, ws200, ws300, grant, true)
+	})
+
+	t.Run("token-enrichment: scn: Re-enrichment in a child does not pass a carried role to the grandchildren: RoleScopeWorkspace explicit", func(t *testing.T) {
+		// | scope                      | grant_wsid | scope_encoding |
+		// | RoleScopeWorkspace         | 200        | explicit       |
+		// Given Workspace 100 owns Workspace 200, and Workspace 200 owns Workspace 300
+		ws200 := createChildWorkspace(vit, parentWS)
+		ws300 := createChildWorkspace(vit, ws200)
+		// And a valid regular User token with ProfileWSID 42 carries only this RoleGrant:
+		// | Scope   | WSID         | QName        |
+		// | <scope> | <grant_wsid> | test.manager |
+		// scope = RoleScopeWorkspace
+		// grant_wsid = 200
+		grant := payloads.RoleType{Scope: payloads.RoleScopeWorkspace, WSID: ws200.WSID, QName: specialAPITokenRole}
+		// And the grant's Scope field is <scope_encoding>
+		// scope_encoding = explicit
+		testReEnrichmentDoesNotReachGrandchild(t, require, vit, ws200, ws300, grant, false)
 	})
 
 	t.Run("API token", func(t *testing.T) {
 		// 403 forbidden on try to execute a stricted operation in the child workspace
-		body = `{"args":{"Schema":"app1pkg.articles"},"elements":[{"fields":["sys.ID"]}]}`
-		vit.PostWS(childWS, "q.sys.Collection", body, httpu.Expect403())
+		vit.PostWS(childWS, "q.sys.Collection", articlesQueryBody, httpu.Expect403())
 
 		// issue an API token
 		as, err := vit.IAppStructsProvider.BuiltIn(istructs.AppQName_test1_app1)
 		require.NoError(err)
-		apiToken, err := iauthnzimpl.IssueAPIToken(as.AppTokens(), time.Hour, []appdef.QName{appdef.NewQName("app1pkg", "SpecialAPITokenRole")},
+		apiToken, err := iauthnzimpl.IssueAPIToken(as.AppTokens(), time.Hour, []appdef.QName{specialAPITokenRole},
 			childWS.WSID, payloads.PrincipalPayload{
 				Login:       parentWS.Owner.Name,
 				SubjectKind: istructs.SubjectKind_User,
@@ -207,12 +340,12 @@ func TestForeignAuthorization(t *testing.T) {
 		require.NoError(err)
 
 		// API token has role.app1pkg.SpecialAPITokenRole, q.sys.Collection is allowed for that role according to grants in vsql -> the request should be successful
-		vit.PostWS(childWS, "q.sys.Collection", body, httpu.WithAuthorizeBy(apiToken))
+		vit.PostWS(childWS, "q.sys.Collection", articlesQueryBody, httpu.WithAuthorizeBy(apiToken))
 		apiPayload, _ := decodeScopedPrincipalToken(t, require, vit, apiToken)
 		require.Equal([]payloads.RoleType{{
-			Scope: payloads.RoleScopeWorkspace, WSID: childWS.WSID, QName: appdef.NewQName("app1pkg", "SpecialAPITokenRole"),
+			Scope: payloads.RoleScopeWorkspace, WSID: childWS.WSID, QName: specialAPITokenRole,
 		}}, apiPayload.Roles)
-		vit.PostWS(parentWS, "q.sys.Collection", body, httpu.WithAuthorizeBy(apiToken), httpu.Expect403())
+		vit.PostWS(parentWS, "q.sys.Collection", articlesQueryBody, httpu.WithAuthorizeBy(apiToken), httpu.Expect403())
 	})
 }
 
@@ -243,11 +376,10 @@ func TestRoleScopedToOneForeignWorkspace(t *testing.T) {
 		require.Empty(workspaces[i].WSError)
 	}
 	targetWS := workspaces[1]
-	body := `{"args":{"Schema":"app1pkg.articles"},"elements":[{"fields":["sys.ID"]}]}`
 
 	// The foreign caller has no access before receiving the scoped grant.
 	for _, ws := range []*it.AppWorkspace{parentWS, workspaces[0], targetWS, workspaces[2]} {
-		vit.PostWS(ws, "q.sys.Collection", body, httpu.WithAuthorizeBy(newPrincipal.Token), httpu.Expect403())
+		vit.PostWS(ws, "q.sys.Collection", articlesQueryBody, httpu.WithAuthorizeBy(newPrincipal.Token), httpu.Expect403())
 	}
 
 	// add role.sys.WorkspaceOwner to the actual token scoped to targetWorkspace
@@ -268,22 +400,22 @@ func TestRoleScopedToOneForeignWorkspace(t *testing.T) {
 	require.Equal(expectedPayload, actualPayload)
 
 	// now the enriched token allows to work in targetWS
-	vit.PostWS(targetWS, "q.sys.Collection", body, httpu.WithAuthorizeBy(token))
+	vit.PostWS(targetWS, "q.sys.Collection", articlesQueryBody, httpu.WithAuthorizeBy(token))
 
 	// but still unable to work in other foreign workspaces because it is scoped to targetWS only
 	for _, ws := range []*it.AppWorkspace{workspaces[0], workspaces[2], parentWS} {
-		vit.PostWS(ws, "q.sys.Collection", body, httpu.WithAuthorizeBy(token), httpu.Expect403())
+		vit.PostWS(ws, "q.sys.Collection", articlesQueryBody, httpu.WithAuthorizeBy(token), httpu.Expect403())
 	}
 }
 
+// decodeScopedPrincipalToken validates the token and requires an explicit Scope claim in each of its grants
 func decodeScopedPrincipalToken(t *testing.T, require *require.Assertions, vit *it.VIT, token string) (payloads.PrincipalPayload, istructs.GenericPayload) {
 	t.Helper()
-	var payload payloads.PrincipalPayload
-	metadata, err := vit.ValidateToken(token, &payload)
-	require.NoError(err)
+	payload, metadata := decodePrincipalToken(t, require, vit, token)
 	parsed, _, err := jwt.NewParser().ParseUnverified(token, jwt.MapClaims{})
 	require.NoError(err)
-	roles := parsed.Claims.(jwt.MapClaims)["Roles"].([]any)
+	// A token without grants has a null Roles claim
+	roles, _ := parsed.Claims.(jwt.MapClaims)["Roles"].([]any)
 	require.Len(roles, len(payload.Roles))
 	for i, role := range payload.Roles {
 		claims := roles[i].(map[string]any)
@@ -291,4 +423,121 @@ func decodeScopedPrincipalToken(t *testing.T, require *require.Assertions, vit *
 		require.Equal(float64(role.Scope), claims["Scope"])
 	}
 	return payload, metadata
+}
+
+// decodePrincipalToken validates the token and returns its payload, in which the platform sets the Scope of legacy grants
+func decodePrincipalToken(t *testing.T, require *require.Assertions, vit *it.VIT, token string) (payloads.PrincipalPayload, istructs.GenericPayload) {
+	t.Helper()
+	var payload payloads.PrincipalPayload
+	metadata, err := vit.ValidateToken(token, &payload)
+	require.NoError(err)
+	return payload, metadata
+}
+
+// articlesQueryBody reads test.articles through q.sys.Collection
+const articlesQueryBody = `{"args":{"Schema":"app1pkg.articles"},"elements":[{"fields":["sys.ID"]}]}`
+
+// unrelatedProfileWSID is a ProfileWSID that owns no Workspace of the token-enrichment scenarios
+const unrelatedProfileWSID istructs.WSID = 42
+
+// testEnrichmentAddsNoGrant enriches the token in ws200 and requires the original decoded payload in the enriched token
+func testEnrichmentAddsNoGrant(t *testing.T, require *require.Assertions, vit *it.VIT, ws200 *it.AppWorkspace, token string) (enrichedToken string) {
+	t.Helper()
+	original, _ := decodePrincipalToken(t, require, vit, token)
+
+	// When Client calls q.sys.EnrichPrincipalToken in Workspace 200 with this token
+	// Then the response is 200 OK with the original decoded PrincipalPayload unchanged
+	enrichedToken = enrichPrincipalToken(vit, ws200, original.Login, token)
+	enriched, _ := decodeScopedPrincipalToken(t, require, vit, enrichedToken)
+	require.Equal(original, enriched)
+	return enrichedToken
+}
+
+// testReEnrichmentDoesNotReachGrandchild enriches a token that carries only the grant in ws200 and requires that the result stays unchanged and gives no access in ws300
+func testReEnrichmentDoesNotReachGrandchild(t *testing.T, require *require.Assertions, vit *it.VIT, ws200, ws300 *it.AppWorkspace, grant payloads.RoleType, withoutScopeClaims bool) {
+	t.Helper()
+	// And no Subject in Workspace 200 assigns roles to this User
+	login := vit.NextName()
+	token := issueApp1PrincipalToken(t, require, vit, payloads.PrincipalPayload{
+		Login: login, SubjectKind: istructs.SubjectKind_User, ProfileWSID: unrelatedProfileWSID, Roles: []payloads.RoleType{grant},
+	})
+	if withoutScopeClaims {
+		token = removeScopeClaims(t, require, token)
+	}
+	original, _ := decodePrincipalToken(t, require, vit, token)
+
+	// When Client sends these requests in order, waiting for each response:
+	// | Request | Workspace | Operation                         | Token    | Save token as |
+	// | 1       | 200       | q.sys.EnrichPrincipalToken        | original | enriched      |
+	// Then the responses are:
+	// | Request | Status        |
+	// | 1       | 200 OK        |
+	enrichedToken := enrichPrincipalToken(vit, ws200, login, token)
+	// When Client sends these requests in order, waiting for each response:
+	// | Request | Workspace | Operation                         | Token    | Save token as |
+	// | 2       | 300       | q.sys.Collection of test.articles | enriched |               |
+	// Then the responses are:
+	// | Request | Status        |
+	// | 2       | 403 Forbidden |
+	readArticlesExpecting(vit, ws300, enrichedToken, http.StatusForbidden)
+
+	// And the enriched token has the original decoded PrincipalPayload unchanged
+	// And its RoleGrant has an explicit Scope field
+	enriched, _ := decodeScopedPrincipalToken(t, require, vit, enrichedToken)
+	require.Equal(original, enriched)
+}
+
+// createChildWorkspace creates a test_ws child of parentWS as System and waits for its initialization
+func createChildWorkspace(vit *it.VIT, parentWS *it.AppWorkspace) *it.AppWorkspace {
+	vit.T.Helper()
+	asSystem := httpu.WithAuthorizeBy(vit.GetSystemPrincipal(istructs.AppQName_test1_app1).Token)
+	name := vit.NextName()
+	vit.InitChildWorkspace(it.SimpleWSParams(name), parentWS, asSystem)
+	return vit.WaitForChildWorkspace(parentWS, name, asSystem)
+}
+
+// createSubject creates, as System, an active Subject in ws that assigns the role to the User login, and returns its ID
+func createSubject(vit *it.VIT, ws *it.AppWorkspace, login string, profileWSID istructs.WSID, role appdef.QName) istructs.RecordID {
+	vit.T.Helper()
+	body := fmt.Sprintf(`{"cuds": [{"fields": {"sys.ID": 1,"sys.QName": "sys.Subject","Login": %q,"SubjectKind":%d,"Roles": %q,"ProfileWSID":%d}}]}`,
+		login, istructs.SubjectKind_User, role, profileWSID)
+	return vit.PostWSSys(ws, "c.sys.CUD", body).NewID()
+}
+
+// issueApp1PrincipalToken issues a test1/app1 token with the payload
+func issueApp1PrincipalToken(t *testing.T, require *require.Assertions, vit *it.VIT, payload payloads.PrincipalPayload) string {
+	t.Helper()
+	token, err := vit.ITokens.IssueToken(istructs.AppQName_test1_app1, time.Hour, &payload)
+	require.NoError(err)
+	return token
+}
+
+// removeScopeClaims signs the token again without the Scope claims of its grants, as tokens issued before explicit grant scopes
+func removeScopeClaims(t *testing.T, require *require.Assertions, token string) string {
+	t.Helper()
+	parsed, _, err := jwt.NewParser().ParseUnverified(token, jwt.MapClaims{})
+	require.NoError(err)
+	claims := parsed.Claims.(jwt.MapClaims)
+	for _, grant := range claims["Roles"].([]any) {
+		delete(grant.(map[string]any), "Scope")
+	}
+	legacyToken, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(itokensjwt.SecretKeyExample))
+	require.NoError(err)
+	return legacyToken
+}
+
+// enrichPrincipalToken calls q.sys.EnrichPrincipalToken in ws without retries, requires 200 OK, and returns EnrichedToken
+func enrichPrincipalToken(vit *it.VIT, ws *it.AppWorkspace, login, token string) string {
+	vit.T.Helper()
+	body := fmt.Sprintf(`{"args":{"Login":%q},"elements":[{"fields":["EnrichedToken"]}]}`, login)
+	resp := vit.PostWS(ws, "q.sys.EnrichPrincipalToken", body, httpu.WithAuthorizeBy(token),
+		httpu.WithExpectedCode(http.StatusOK), httpu.WithNoRetryPolicy())
+	return resp.SectionRow()[0].(string)
+}
+
+// readArticlesExpecting reads test.articles in ws without retries and requires the expected HTTP status
+func readArticlesExpecting(vit *it.VIT, ws *it.AppWorkspace, token string, expectedStatus int) {
+	vit.T.Helper()
+	vit.PostWS(ws, "q.sys.Collection", articlesQueryBody,
+		httpu.WithAuthorizeBy(token), httpu.WithExpectedCode(expectedStatus), httpu.WithNoRetryPolicy())
 }
