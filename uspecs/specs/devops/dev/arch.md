@@ -67,7 +67,9 @@ Issue automation
   - Handles Pull Request and push events affecting storage or elections paths and selects backend test workflows using changed-file outputs and job conditions
   - impl: [.github/workflows/ci-pkg-storage.yml](../../../../.github/workflows/ci-pkg-storage.yml)
 - `[Workflow checks]`
-  - Runs actionlint, with ShellCheck on the `run` scripts, and zizmor on all workflows and composite actions for every Pull Request and push to `main`, without path filters, so that it can be a required check; a finding fails the job
+  - Calls the ci-action reusable workflow `check_workflows.yml` at `main` for every Pull Request and push to `main`, without path filters, so that it can be a required check
+  - The ci-action workflow runs actionlint, with ShellCheck on the `run` scripts, and zizmor on all workflows and composite actions of voedger, with the voedger configuration in `.github/actionlint.yaml` and `.github/zizmor.yml`; a finding fails the job
+  - The check steps, the runner and the tool versions come from ci-action
   - impl: [.github/workflows/check-workflows.yml](../../../../.github/workflows/check-workflows.yml)
   - impl: [.github/actionlint.yaml](../../../../.github/actionlint.yaml)
   - impl: [.github/zizmor.yml](../../../../.github/zizmor.yml)
@@ -168,7 +170,7 @@ Issue automation
 - No job requests write permissions for `GITHUB_TOKEN`; every write uses a Repository Secret from the table below
 - Every job has `contents: read`, except for these differences:
   - `[Pull request validation]` and `[Storage validation]` also declare `pull-requests: read`
-  - `[Workflow checks]` declares `permissions: {}` at the top level and `contents: read` for each job
+  - `[Workflow checks]` declares `permissions: {}` at the top level and gives `contents: read` to the job that calls the ci-action workflow, not to each check job
   - `[Milestone updates]` declares `permissions: {}`
 - Every Component receives only the Repository Secrets in this table, and passes each one only to the step or reusable workflow that needs it
 
@@ -187,7 +189,8 @@ Issue automation
 - Every external action is referenced by an exact version tag, and every ci-action reusable workflow or action by `main`; `[Workflow checks]` accepts these references with the `ref-pin` policy of zizmor
 - Every local action and reusable workflow is referenced with `$/`, so that it comes from the commit of the calling workflow
 - Every downloaded tool, service image and Terraform provider has an exact version
-- Dependabot ([.github/dependabot.yml](../../../../.github/dependabot.yml)) opens weekly grouped updates for the actions of all workflows and composite actions and for the Terraform providers of `[ctool integration test]`, after a 7-day cooldown; it does not change the `main` references, and the Terraform CLI, Go, actionlint and zizmor versions are updated by hand
+- Dependabot ([.github/dependabot.yml](../../../../.github/dependabot.yml)) opens weekly grouped updates for the actions of all workflows and composite actions and for the Terraform providers of `[ctool integration test]`, after a 7-day cooldown; it does not change the `main` references
+- The Terraform CLI and Go versions are updated by hand, and ci-action updates the actionlint and zizmor versions of `[Workflow checks]`
 
 ### Repository scope
 

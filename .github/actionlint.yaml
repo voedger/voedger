@@ -1,5 +1,5 @@
-# GitHub supports this syntax, but actionlint 1.7.12 does not know it yet.
-# Remove each entry when a new actionlint version accepts the syntax.
+# GitHub supports this syntax, but the actionlint version of the ci-action shared workflow does not know it yet.
+# Remove each entry when ci-action moves to an actionlint version that accepts the syntax.
 paths:
   .github/workflows/*.yml:
     ignore:
