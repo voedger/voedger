@@ -6,6 +6,7 @@ package istructsmem
 
 import (
 	"errors"
+	"strconv"
 	"sync"
 	"testing"
 
@@ -17,12 +18,8 @@ import (
 
 const updatedDocID = istructs.FirstUserRecordID
 
-// putEventUpdatingDoc stores the original document to the storage and puts to the PLog the event that updates it
-func putEventUpdatingDoc(t *testing.T, test *testEnvironment, original *recordType, update func(istructs.IRowWriter)) istructs.IPLogEvent {
-	t.Helper()
-	require := require.New(t)
-	require.NoError(test.AppStructs.Records().(*appRecordsType).putRecord(test.workspace, original.ID(), original.storeToBytes()))
-
+// buildEventUpdatingDoc builds the raw event that updates the original document
+func buildEventUpdatingDoc(test *testEnvironment, original istructs.IRecord, update func(istructs.IRowWriter)) (istructs.IRawEvent, error) {
 	bld := test.AppStructs.Events().GetNewRawEventBuilder(istructs.NewRawEventBuilderParams{
 		HandlingPartition: test.partition,
 		PLogOffset:        test.plogOfs,
@@ -32,8 +29,16 @@ func putEventUpdatingDoc(t *testing.T, test *testEnvironment, original *recordTy
 		RegisteredAt:      test.registeredTime,
 	})
 	update(bld.CUDBuilder().Update(original))
+	return bld.BuildRawEvent()
+}
 
-	rawEvent, err := bld.BuildRawEvent()
+// putEventUpdatingDoc stores the original document to the storage and puts to the PLog the event that updates it
+func putEventUpdatingDoc(t *testing.T, test *testEnvironment, original *recordType, update func(istructs.IRowWriter)) istructs.IPLogEvent {
+	t.Helper()
+	require := require.New(t)
+	require.NoError(test.AppStructs.Records().(*appRecordsType).putRecord(test.workspace, original.ID(), original.storeToBytes()))
+
+	rawEvent, err := buildEventUpdatingDoc(test, original, update)
 	require.NoError(err)
 	event, err := test.AppStructs.Events().PutPlog(rawEvent, nil, NewIDGenerator())
 	require.NoError(err)
@@ -108,6 +113,85 @@ func TestApplyRecordUpdate(t *testing.T) {
 			}))
 		require.Equal(1, readCount)
 	})
+
+	t.Run("event read on recovery fails while the stored record has another type, and is applied after the record is restored", func(t *testing.T) {
+		require := require.New(t)
+		test := newTestWithPLogCacheSize(0)
+		recs := test.AppStructs.Records().(*appRecordsType)
+		original := test.newTestCDoc(updatedDocID)
+		putEventUpdatingDoc(t, test, original, update).Release()
+
+		otherType := test.newEmptyTestCRecord()
+		test.fillTestCRecord(otherType, updatedDocID)
+		require.NoError(recs.putRecord(test.workspace, updatedDocID, otherType.storeToBytes()))
+
+		readCount := 0
+		require.NoError(test.AppStructs.Events().ReadPLog(t.Context(), test.partition, test.plogOfs, 1,
+			func(_ istructs.Offset, event istructs.IPLogEvent) error {
+				defer event.Release()
+				readCount++
+				reapplier := test.AppStructs.GetEventReapplier(event)
+
+				require.ErrorIs(reapplier.ApplyRecords(), ErrWrongTypeError)
+				actual := []byte{}
+				_, err := recs.getRecord(test.workspace, updatedDocID, &actual)
+				require.NoError(err)
+				require.Equal(otherType.storeToBytes(), actual, "stored record of another type must not be changed")
+
+				require.NoError(recs.putRecord(test.workspace, updatedDocID, original.storeToBytes()))
+				require.NoError(reapplier.ApplyRecords())
+				requireDocUpdated(t, test)
+				return nil
+			}))
+		require.Equal(1, readCount)
+	})
+}
+
+// ICUD.Update only reads the original record, so events that update the same record object can be built concurrently
+func TestEventsUpdatingOneRecordAreBuiltConcurrently(t *testing.T) {
+	require := require.New(t)
+	test := newTest()
+	original := test.newTestCDoc(updatedDocID)
+	require.NoError(test.AppStructs.Records().(*appRecordsType).putRecord(test.workspace, updatedDocID, original.storeToBytes()))
+
+	const (
+		buildersCount = 4
+		buildsCount   = 50
+	)
+	updateBy := func(builder int) func(istructs.IRowWriter) {
+		return func(doc istructs.IRowWriter) { doc.PutString("string", strconv.Itoa(builder)) }
+	}
+
+	results := make([][][]byte, buildersCount)
+	buildErrs := make([]error, buildersCount)
+	builders := sync.WaitGroup{}
+	for builder := range buildersCount {
+		builders.Go(func() {
+			for range buildsCount {
+				rawEvent, err := buildEventUpdatingDoc(test, original, updateBy(builder))
+				if err == nil {
+					results[builder] = append(results[builder], rawEvent.(*eventType).cud.updates[updatedDocID].resultToBytes())
+				}
+				rawEvent.(*eventType).Free()
+				if err != nil {
+					buildErrs[builder] = err
+					return
+				}
+			}
+		})
+	}
+	builders.Wait()
+
+	require.NoError(errors.Join(buildErrs...))
+	for builder, actual := range results {
+		expected := test.newTestCDoc(updatedDocID)
+		updateBy(builder)(expected)
+		require.NoError(expected.build())
+		require.Len(actual, buildsCount)
+		for _, result := range actual {
+			require.Equal(expected.storeToBytes(), result)
+		}
+	}
 }
 
 // Async projectors can get the event from the PLog cache before records are applied
@@ -129,26 +213,37 @@ func TestApplyRecordUpdateWhileCachedEventIsRead(t *testing.T) {
 		readersCount = 4
 		appliesCount = 100
 	)
+	readCachedEvent := func() {
+		assert.NoError(t, test.AppStructs.Events().ReadPLog(t.Context(), test.partition, test.plogOfs, 1,
+			func(_ istructs.Offset, cached istructs.IPLogEvent) error {
+				defer cached.Release()
+				assert.Same(t, event, cached)
+				assert.Equal(t, map[appdef.FieldName]any{"string": "updated"}, updatedUserFields(cached))
+				return nil
+			}))
+	}
+
 	applied := make(chan struct{})
 	readers := sync.WaitGroup{}
+	readersStarted := sync.WaitGroup{}
+	readersStarted.Add(readersCount)
 	for range readersCount {
 		readers.Go(func() {
-			for isApplied := false; !isApplied; {
+			readCachedEvent()
+			readersStarted.Done()
+			for {
 				select {
 				case <-applied:
-					isApplied = true // read once more after the last apply
+					readCachedEvent() // once more after the last apply
+					return
 				default:
+					readCachedEvent()
 				}
-				assert.NoError(t, test.AppStructs.Events().ReadPLog(t.Context(), test.partition, test.plogOfs, 1,
-					func(_ istructs.Offset, cached istructs.IPLogEvent) error {
-						defer cached.Release()
-						assert.Same(t, event, cached)
-						assert.Equal(t, map[appdef.FieldName]any{"string": "updated"}, updatedUserFields(cached))
-						return nil
-					}))
 			}
 		})
 	}
+	// all readers read the event while it is applied
+	readersStarted.Wait()
 
 	var err error
 	for i := 0; i < appliesCount && err == nil; i++ {

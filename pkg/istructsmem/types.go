@@ -43,6 +43,7 @@ type rowType struct {
 	isActive         bool
 	isActiveModified bool
 	dyB              *dynobuffers.Buffer
+	userFields       []byte                   // encoded user fields which dyB is reset with, see [rowType.resetUserFields]
 	nils             map[string]appdef.IField // emptied string- and []bytes- fields, which values are not stored in dynobuffer
 	err              error
 }
@@ -85,10 +86,27 @@ func (row *rowType) build() error {
 		if err != nil {
 			return err
 		}
-		row.dyB.Reset(userFields)
+		row.resetUserFields(userFields)
 	}
 
 	return nil
+}
+
+// Loads specified encoded user fields into the dynobuffer and keeps them, so they can be read without encoding.
+//
+// The dynobuffer must be reset only with this method, otherwise userFields become stale
+func (row *rowType) resetUserFields(userFields []byte) {
+	row.dyB.Reset(userFields)
+	row.userFields = userFields
+}
+
+// Returns a copy of the encoded user fields. Encodes the dynobuffer only if it has changes that are not built,
+// otherwise only reads the row, so the row can be read concurrently
+func (row *rowType) copyUserFields() ([]byte, error) {
+	if row.dyB.IsModified() {
+		return encodeUserFields(row.dyB)
+	}
+	return utils.CopyBytes(row.userFields), nil
 }
 
 // Checks is specified field is nullable (string- or []byte- type) and put value is nil or zero length.
@@ -235,7 +253,7 @@ func (row *rowType) maskValues() {
 
 	if row.dyB.IsModified() {
 		bytes := row.dyB.GetBytes()
-		row.dyB.Reset(utils.CopyBytes(bytes))
+		row.resetUserFields(utils.CopyBytes(bytes))
 	}
 }
 
@@ -330,6 +348,7 @@ func (row *rowType) release() {
 		row.dyB.Release()
 		row.dyB = nullDynoBuffer
 	}
+	row.userFields = nil
 }
 
 // setActive sets record IsActive activity flag

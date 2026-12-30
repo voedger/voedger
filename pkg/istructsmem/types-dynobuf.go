@@ -228,7 +228,7 @@ func loadRow(row *rowType, codecVer byte, buf *bytes.Buffer) (err error) {
 	if buf.Len() < int(length) {
 		return enrichError(io.ErrUnexpectedEOF, "error read dynobuffer, expected %d bytes, but only %d bytes is available", length, buf.Len())
 	}
-	row.dyB.Reset(buf.Next(int(length)))
+	row.resetUserFields(buf.Next(int(length)))
 
 	return nil
 }

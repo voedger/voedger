@@ -20,7 +20,7 @@ When an event updates a record, it keeps three dynobuffers (the original record,
 
 Record updates use less memory and fewer allocations, with no behavior change:
 
-- An updated record keeps one dynobuffer, and the cost of building the update does not grow with the number of record fields
+- An updated record keeps one dynobuffer, and the number of allocations to build the update grows with the number of changed fields, not with the number of record fields
 - The update reads the original record from storage at most once, also when the record has no user fields
 - The PLog and WLog event bytes, the stored record bytes and the CUD views stay byte-for-byte the same
 - Events from the PLog cache still show only the changed fields, also when async actualizers read them at the same time
@@ -30,7 +30,8 @@ Record updates use less memory and fewer allocations, with no behavior change:
 
 Decisions:
 
-- Keep the type and system fields of the original record in a header record without a dynobuffer: the update checks the system fields of the changes against it, applies the `sys.IsActive` change to it, and stores it with the result bytes
+- Keep the type and system fields of the original record in a header record without a dynobuffer: the update checks the type and the system fields of the changes against it, applies the `sys.IsActive` change to it, and stores it with the result bytes
+- Take the snapshot of the original record from the encoded user fields that a row keeps after it is loaded or built, so the update only reads the original record and does not encode its fields again
 - Validate the updated record with a temporary record that borrows the dynobuffer of the changes, loaded with the result bytes, only for the time of the validation; validation runs while the event is built, before another reader can get the event
 - Let `Apply` change the dynobuffer of an event only when the event is loaded from the log and has no original yet: such an event belongs to its reader and is never in the PLog cache
 - Store created records and update results with one writer of the stored row format, which takes encoded user fields instead of a dynobuffer, so the stored record bytes do not change
@@ -66,9 +67,10 @@ References:
 ## Construction
 
 - [x] create: [istructsmem/record-update_test.go](../../../../../pkg/istructsmem/record-update_test.go)
-  - `TestApplyRecordUpdate`: the stored bytes of the updated document equal the bytes of a document built directly with the changes, and the event keeps only the changes, for an event that is just built and for an event read from the storage on recovery, without a PLog cache
-  - `TestApplyRecordUpdateWhileCachedEventIsRead`: readers of the cached event see only the changes while `Apply` runs again and again; the original document has no user fields, and a scheduled storage error fails the test if `Apply` reads the original from storage
-  - helpers: `putEventUpdatingDoc` stores the original document and puts the updating event to the PLog, `updatedUserFields` returns the user fields of the event CUD
+  - `TestApplyRecordUpdate`: the stored bytes of the updated document equal the bytes of a document built directly with the changes, and the event keeps only the changes, for an event that is just built and for an event read from the storage on recovery, without a PLog cache; on recovery, the apply fails while the stored record has another type, and the repeated apply updates the restored record
+  - `TestApplyRecordUpdateWhileCachedEventIsRead`: readers of the cached event, which all start before the first apply, see only the changes while `Apply` runs again and again; the original document has no user fields, and a scheduled storage error fails the test if `Apply` reads the original from storage
+  - `TestEventsUpdatingOneRecordAreBuiltConcurrently`: events that update the same record object are built concurrently, and each gets its own result
+  - helpers: `buildEventUpdatingDoc` builds the updating event, `putEventUpdatingDoc` stores the original document and puts the updating event to the PLog, `updatedUserFields` returns the user fields of the event CUD
 
 - [x] update: [istructsmem/test_test.go](../../../../../pkg/istructsmem/test_test.go)
   - add: `rowType.empty()`, moved from the production code for the existing row tests
@@ -76,10 +78,10 @@ References:
 - [x] update: [istructsmem/event-types.go](../../../../../pkg/istructsmem/event-types.go)
   - update: `updateRecType` keeps `changes` with the only dynobuffer, a `header` record without a dynobuffer, the `hasOrigin` flag, and the encoded user fields `originFields`, `changedFields` and `resultFields`
   - add: `newUpdateRecFrom` for `ICUD.Update`; `newUpdateRec` returns an update without an original for events loaded from the log
-  - add: `setOrigin` takes the header and the encoded user fields of the original record
-  - update: `build` encodes the changes, checks the system fields against `header` and applies `sys.IsActive`; new `buildResult` loads the original fields with `Reset`, sets the changes, encodes the result and loads the changes back
+  - add: `setOrigin` takes the header and a copy of the encoded user fields of the original record, and does not change the original record
+  - update: `build` encodes the changes, checks the type and the system fields against `header` and applies `sys.IsActive`; new `buildResult` loads the original fields with `Reset`, sets the changes, encodes the result and loads the changes back
   - add: `withResult` lends the dynobuffer, loaded with the result, to a temporary record; `resultToBytes` writes the result in the storage format without a dynobuffer
-  - update: `applyRecs` takes `loadRecordFunc` and `storeRecordFunc`, reads the original only when `hasOrigin` is false, and stores bytes
+  - update: `applyRecs` takes `loadRecordFunc` and `storeRecordFunc`, reads the original only when `hasOrigin` is false, reads it again on the next apply if the build fails, and stores bytes
 
 - [x] update: [istructsmem/event-dynobuf.go](../../../../../pkg/istructsmem/event-dynobuf.go)
   - update: `loadEventCUDs` loads only the changes of each update
@@ -94,8 +96,14 @@ References:
 - [x] update: [istructsmem/types-dynobuf.go](../../../../../pkg/istructsmem/types-dynobuf.go)
   - add: `encodeUserFields` returns a copy of the encoded user fields and does not change the dynobuffer
   - add: `storeRowFields` writes the type, the system fields and the given encoded user fields; `storeRow` calls it
+  - update: `loadRow` loads the user fields with `resetUserFields`
+
+- [x] update: [istructsmem/viewrecords-dynobuf.go](../../../../../pkg/istructsmem/viewrecords-dynobuf.go)
+  - update: `loadViewValue` loads the user fields with `resetUserFields`
 
 - [x] update: [istructsmem/types.go](../../../../../pkg/istructsmem/types.go)
-  - update: `rowType.build` uses `encodeUserFields`
+  - add: `rowType.userFields` keeps the encoded user fields that the dynobuffer is reset with; `resetUserFields` changes both, and `release` clears them
+  - add: `copyUserFields` returns a copy of the encoded user fields and encodes the dynobuffer only if it has changes that are not built
+  - update: `rowType.build` uses `encodeUserFields`; `rowType.build` and `maskValues` load the built user fields with `resetUserFields`
   - add: `copyHeaderFrom` copies the type and the system fields without a dynobuffer; `copyFrom` calls it
   - remove: `rowType.empty`, replaced by the `hasOrigin` flag

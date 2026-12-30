@@ -101,7 +101,7 @@ func loadViewValue(val *valueType, codecVer byte, buf *bytes.Buffer) (err error)
 	if buf.Len() < int(length) {
 		return enrichError(io.ErrUnexpectedEOF, val.viewName, "error read value dynobuffer, expected %d bytes, but only %d bytes is available", length, buf.Len())
 	}
-	val.dyB.Reset(buf.Next(int(length)))
+	val.resetUserFields(buf.Next(int(length)))
 
 	return nil
 }

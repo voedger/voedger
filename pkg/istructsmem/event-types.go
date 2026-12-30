@@ -417,6 +417,8 @@ func (cud *cudType) applyRecs(load loadRecordFunc, store storeRecordFunc) (err e
 			rec.setOrigin(origin)
 			origin.release()
 			if err := rec.build(); err != nil {
+				// the next apply must read the original record again, because the result is not built
+				rec.hasOrigin = false
 				return err
 			}
 		}
@@ -632,7 +634,9 @@ func newUpdateRecFrom(appCfg *AppConfigType, origin *recordType) *updateRecType 
 	return upd
 }
 
-// setOrigin takes a snapshot of the original record. If snapshot fails, then build() returns error
+// setOrigin takes a snapshot of the original record. If snapshot fails, then build() returns error.
+//
+// The original record is only read, so events that update the same record can be built concurrently
 func (upd *updateRecType) setOrigin(origin *recordType) {
 	upd.header.copyHeaderFrom(&origin.rowType)
 	upd.header.isNew = origin.isNew
@@ -642,7 +646,7 @@ func (upd *updateRecType) setOrigin(origin *recordType) {
 		return
 	}
 
-	fields, err := encodeUserFields(origin.dyB)
+	fields, err := origin.copyUserFields()
 	if err != nil {
 		// no test
 		upd.changes.collectError(err)
@@ -661,12 +665,15 @@ func (upd *updateRecType) build() (err error) {
 		return upd.changes.err
 	}
 
-	dyB := upd.changes.dyB
-	if upd.changedFields, err = encodeUserFields(dyB); err != nil {
+	if upd.changedFields, err = encodeUserFields(upd.changes.dyB); err != nil {
 		return err
 	}
-	dyB.Reset(upd.changedFields)
+	upd.changes.resetUserFields(upd.changedFields)
 
+	// the original record is read from the storage when the event is applied on recovery, so its type is checked here too
+	if upd.header.QName() != upd.changes.QName() {
+		return ErrWrongType("updated «%v» record «%d» has unexpected QName value «%v»", upd.changes.QName(), upd.changes.ID(), upd.header.QName())
+	}
 	if upd.header.ID() != upd.changes.ID() {
 		return ErrUnableToUpdateSystemField(upd.header, appdef.SystemField_ID)
 	}
@@ -692,7 +699,7 @@ func (upd *updateRecType) buildResult() (err error) {
 	dyB := upd.changes.dyB
 
 	// Reset() drops everything that is Set(), so changes have to be collected before switching to the original fields
-	changes := make([]fieldChange, 0, len(dyB.Scheme.Fields))
+	var changes []fieldChange
 	dyB.IterateFields(nil, func(name string, value any) bool {
 		changes = append(changes, fieldChange{name, value})
 		return true
@@ -706,8 +713,8 @@ func (upd *updateRecType) buildResult() (err error) {
 		return nil
 	}
 
-	dyB.Reset(upd.originFields)
-	defer dyB.Reset(upd.changedFields)
+	upd.changes.resetUserFields(upd.originFields)
+	defer upd.changes.resetUserFields(upd.changedFields)
 
 	for _, change := range changes {
 		dyB.Set(change.name, change.value)
@@ -723,9 +730,10 @@ func (upd *updateRecType) buildResult() (err error) {
 func (upd *updateRecType) withResult(cb func(result *recordType) error) error {
 	result := upd.header
 	if dyB := upd.changes.dyB; dyB != nullDynoBuffer {
-		dyB.Reset(upd.resultFields)
-		defer dyB.Reset(upd.changedFields)
+		upd.changes.resetUserFields(upd.resultFields)
+		defer upd.changes.resetUserFields(upd.changedFields)
 		result.dyB = dyB
+		result.userFields = upd.resultFields
 	}
 	return cb(&result)
 }
