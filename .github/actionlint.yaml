@@ -1,4 +1,4 @@
-# GitHub supports this syntax, but the actionlint version of the ci-action shared workflow does not know it yet.
+# GitHub supports this syntax, but the actionlint version of the ci-action shared CI does not know it yet.
 # Remove each entry when ci-action moves to an actionlint version that accepts the syntax.
 paths:
   .github/workflows/*.yml:

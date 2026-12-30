@@ -2,19 +2,18 @@
 
 ## Workflows Overview
 
-| Workflow                     | Trigger                                     | Purpose                                    |
-| ---------------------------- | ------------------------------------------- | ------------------------------------------ |
-| `ci.yml`                     | Push to main (excl. pkg/istorage)           | Run CI tests                               |
-| `ci_pr.yml`                  | PR (excl. pkg/istorage)                     | Run CI tests                               |
-| `ci-full.yml`                | Daily 5 AM UTC / manual                     | Full test suite with race detector         |
-| `ci-pkg-storage.yml`         | Push/PR to pkg/istorage paths               | Run storage backend tests                  |
-| `ci_cas.yml`                 | Called by ci-pkg-storage                    | Cassandra/ScyllaDB tests                   |
-| `ci_amazon.yml`              | Called by ci-pkg-storage                    | Amazon DynamoDB tests                      |
-| `check-workflows.yml`        | Every PR and push to main                   | Check workflows with actionlint and zizmor |
-| `cp.yml`                     | Issue opened with a cprc or cprelease title | Cherry pick commits                        |
-| `linkIssue.yml`              | Issue closed                                | Link issue to milestone                    |
-| `unlinkIssue.yml`            | Issue reopened                              | Unlink issue from milestone                |
-| `ctool-integration-test.yml` | Manual                                      | Integration tests for ctool                |
+| Workflow                     | Trigger                                     | Purpose                            |
+| ---------------------------- | ------------------------------------------- | ---------------------------------- |
+| `ci.yml`                     | Push to main (excl. pkg/istorage)           | Run CI tests                       |
+| `ci_pr.yml`                  | PR (excl. pkg/istorage)                     | Run CI tests                       |
+| `ci-full.yml`                | Daily 5 AM UTC / manual                     | Full test suite with race detector |
+| `ci-pkg-storage.yml`         | Push/PR to pkg/istorage paths               | Run storage backend tests          |
+| `ci_cas.yml`                 | Called by ci-pkg-storage                    | Cassandra/ScyllaDB tests           |
+| `ci_amazon.yml`              | Called by ci-pkg-storage                    | Amazon DynamoDB tests              |
+| `cp.yml`                     | Issue opened with a cprc or cprelease title | Cherry pick commits                |
+| `linkIssue.yml`              | Issue closed                                | Link issue to milestone            |
+| `unlinkIssue.yml`            | Issue reopened                              | Unlink issue from milestone        |
+| `ctool-integration-test.yml` | Manual                                      | Integration tests for ctool        |
 
 ---
 
@@ -42,10 +41,11 @@ secrets:
 2. Checks hidden folders
 3. Checks bash script headers
 4. Checks copyright notices
-5. Validates go.mod (no local replaces)
-6. Runs tests
-7. Runs linters (golangci-lint)
-8. Runs vulnerability check (govulncheck)
+5. Checks workflows and actions with actionlint and zizmor
+6. Validates go.mod (no local replaces)
+7. Runs tests
+8. Runs linters (golangci-lint)
+9. Runs vulnerability check (govulncheck)
 
 ### ci_pr.yml
 
@@ -158,14 +158,13 @@ Unlinks issue from milestone using `unlinkmilestone.sh`.
 
 ## Workflow checks
 
-`check-workflows.yml`:
+The `Validate code` job of the ci-action [ci.yml](https://github.com/untillpro/ci-action/blob/main/.github/workflows/ci.yml) runs the workflow checks:
 
-- Triggered by: every pull request and push to `main`, without path filters
-- Calls the ci-action reusable workflow [check_workflows.yml](https://github.com/untillpro/ci-action/blob/main/.github/workflows/check_workflows.yml) at `main`, which runs actionlint, with ShellCheck on the `run` scripts, and zizmor on all workflows and composite actions of voedger
+- Run in: every run of `ci.yml`, `ci_pr.yml` and `ci-full.yml`; `ci.yml` and `ci_pr.yml` do not run when all changes are in `pkg/istorage/**`
+- Runs actionlint, with ShellCheck on the `run` scripts, and zizmor on all workflows and composite actions of voedger
 - The check steps, the runner and the tool versions come from ci-action
 - Configuration, kept in voedger: [actionlint.yaml](../actionlint.yaml) and [zizmor.yml](../zizmor.yml)
-- A finding fails the check
-- Check names for a required check: `Workflows / actionlint` and `Workflows / zizmor`
+- A finding fails `Validate code`, and then the Go tests do not start
 
 ## ctool integration test
 
@@ -204,7 +203,6 @@ graph TD
         E7["✅ Issue closed"]
         E8["🔄 Issue reopened"]
         E9["▶️ Manual trigger<br/>ctool-integration-test"]
-        E10["🔍 PR or push to main<br/>all paths"]
     end
 
     subgraph "Voedger Workflows"
@@ -216,7 +214,6 @@ graph TD
         W7["linkIssue.yml"]
         W8["unlinkIssue.yml"]
         W9["ctool-integration-test.yml"]
-        W10["check-workflows.yml"]
     end
 
     subgraph "CI-Action Reusable Workflows"
@@ -224,7 +221,6 @@ graph TD
         CW2["ci_pr.yml"]
         CW3["cp.yml"]
         CW9["create_issue.yml"]
-        CW10["check_workflows.yml"]
     end
 
     subgraph "Voedger Workflows - Storage Tests"
@@ -248,7 +244,6 @@ graph TD
     E7 --> W7
     E8 --> W8
     E9 --> W9
-    E10 --> W10
 
     W1 --> CW1
     W2 --> CW2
@@ -258,7 +253,6 @@ graph TD
     W6 --> ST2
     W7 --> D7
     W8 --> D7
-    W10 --> CW10
 
     CW1 --> D1
     CW1 --> D2
@@ -266,8 +260,6 @@ graph TD
     CW2 --> D1
     CW2 --> D2
     CW3 --> D6
-    CW10 --> D1
-    CW10 --> D2
     ST1 --> D1
     ST1 --> D2
     ST2 --> D1
@@ -283,7 +275,6 @@ graph TD
     style E7 fill:#fce4ec
     style E8 fill:#fce4ec
     style E9 fill:#f1f8e9
-    style E10 fill:#e1f5ff
 
     style W1 fill:#b3e5fc
     style W2 fill:#b3e5fc
@@ -293,13 +284,11 @@ graph TD
     style W7 fill:#f8bbd0
     style W8 fill:#f8bbd0
     style W9 fill:#dcedc8
-    style W10 fill:#b3e5fc
 
     style CW1 fill:#81d4fa
     style CW2 fill:#81d4fa
     style CW3 fill:#ce93d8
     style CW9 fill:#ce93d8
-    style CW10 fill:#81d4fa
 
     style D1 fill:#4caf50
     style D2 fill:#f44336
