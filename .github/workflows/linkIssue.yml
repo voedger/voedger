@@ -4,15 +4,20 @@ on:
   issues:
     types: [closed]
 
+permissions: {}
+
 jobs:
   link:
     runs-on: ubuntu-22.04
 
     steps:
+    - name: Locate the ci-action scripts
+      uses: untillpro/ci-action/bundled-scripts@main
+
     - name: Link issue to milestone
       env:
         GH_TOKEN: ${{ secrets.REPOREADING_TOKEN }}
         repo: ${{ GITHUB.REPOSITORY }}
         issue: ${{ github.event.issue.number }}
-      run: curl -s https://raw.githubusercontent.com/untillpro/ci-action/main/scripts/linkmilestone.sh | bash
+      run: bash "$CI_ACTION_SCRIPTS/linkmilestone.sh"
 

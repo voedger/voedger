@@ -6,6 +6,9 @@ on:
       personaltoken:
         required: true
 
+permissions:
+  contents: read
+
 jobs:
 
   build:
@@ -45,7 +48,7 @@ jobs:
     - name: Set Failure URL
       if: failure()  # Corrected syntax
       id: set_failure_url
-      run: echo "failure_url=https://github.com/voedger/actions/runs/${{ github.run_id }}" >> $GITHUB_OUTPUT
+      run: echo "failure_url=https://github.com/voedger/actions/runs/${{ github.run_id }}" >> "$GITHUB_OUTPUT"
 
   call-workflow-create-issue:
     needs: build

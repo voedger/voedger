@@ -111,7 +111,9 @@ func TestBlobberErrors(t *testing.T) {
 	t.Run("403 forbidden on read without token", func(t *testing.T) {
 		blobID := vit.UploadBLOB(istructs.AppQName_test1_app1, ws.WSID, "test", httpu.ContentType_ApplicationXBinary, expBLOB,
 			it.QNameDocWithBLOB, it.Field_Blob, httpu.WithAuthorizeBy(ws.Owner.Token))
-		vit.ReadBLOB(istructs.AppQName_test1_app1, ws.WSID, it.QNameDocWithBLOB, "Blob", blobID, httpu.Expect403())
+		body := fmt.Sprintf(`{"cuds":[{"fields":{"sys.ID": 1,"sys.QName":"app1pkg.DocWithBLOB","Blob":%d}}]}`, blobID)
+		ownerID := vit.PostWS(ws, "c.sys.CUD", body).NewID()
+		vit.ReadBLOB(istructs.AppQName_test1_app1, ws.WSID, it.QNameDocWithBLOB, "Blob", ownerID, httpu.Expect403())
 	})
 
 	t.Run("413 request entity too large on blob size quota exceeded", func(t *testing.T) {
@@ -340,6 +342,9 @@ func testBasicUsageTemporary(t *testing.T, expectedTTL iblobstorage.DurationType
 	})
 }
 
+// unknownSUUID is a well-formed SUUID that no temporary BLOB has
+const unknownSUUID = iblobstorage.SUUID("unknownSUUIDaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+
 func TestTemporaryBLOBErrors(t *testing.T) {
 	vit := it.NewVIT(t, &it.SharedConfig_App1)
 	defer vit.TearDown()
@@ -353,7 +358,74 @@ func TestTemporaryBLOBErrors(t *testing.T) {
 		httpu.WithAuthorizeBy(ws.Owner.Token))
 
 	t.Run("404 on not found", func(t *testing.T) {
-		vit.ReadTempBLOB(istructs.AppQName_test1_app1, ws.WSID, "unknownSUUIDaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", httpu.WithAuthorizeBy(ws.Owner.Token), httpu.Expect404())
+		vit.ReadTempBLOB(istructs.AppQName_test1_app1, ws.WSID, unknownSUUID, httpu.WithAuthorizeBy(ws.Owner.Token), httpu.Expect404())
+	})
+}
+
+func TestBLOBReadAuthorization(t *testing.T) {
+	vit := it.NewVIT(t, &it.SharedConfig_App1)
+	defer vit.TearDown()
+
+	expBLOB := []byte{1, 2, 3, 4, 5}
+
+	ws := vit.WS(istructs.AppQName_test1_app1, "test_ws")
+
+	// APIv1 reads use the same storage keys as APIv2 uploads, so no APIv1 upload is necessary
+	persistentBLOBID := strconvu.UintToString(vit.UploadBLOB(istructs.AppQName_test1_app1, ws.WSID, "test", httpu.ContentType_ApplicationXBinary, expBLOB,
+		it.QNameDocWithBLOB, it.Field_Blob, httpu.WithAuthorizeBy(ws.Owner.Token)))
+	tempBLOBSUUID := vit.UploadTempBLOB(istructs.AppQName_test1_app1, ws.WSID, "test", httpu.ContentType_ApplicationXBinary, expBLOB,
+		iblobstorage.DurationType_1Day, httpu.WithAuthorizeBy(ws.Owner.Token))
+
+	// a valid token whose user does not own the workspace, so the ACL and not the token presence decides
+	nonOwnerToken := vit.SignIn(vit.SignUp(vit.NextName(), "1", istructs.AppQName_test1_app1)).Token
+
+	// raw clients instead of VIT helpers: VIT asserts on the parent test, so one failed read would skip the next subtests
+	httpClient, cleanup := httpu.NewIHTTPClient()
+	defer cleanup()
+	readAPIv1BLOB := func(require *require.Assertions, blobIDOrSUUID string, opts ...httpu.ReqOptFunc) *httpu.HTTPResponse {
+		blobURL := fmt.Sprintf("%s/blob/test1/app1/%d/%s", vit.IFederation.URLStr(), ws.WSID, url.PathEscape(blobIDOrSUUID))
+		resp, err := httpClient.Req(context.Background(), blobURL, "", append(opts, httpu.WithMethod(http.MethodGet))...)
+		require.NoError(err)
+		return resp
+	}
+	readAPIv2TempBLOB := func(require *require.Assertions, blobSUUID iblobstorage.SUUID, opts ...httpu.ReqOptFunc) {
+		_, err := vit.IFederation.ReadTempBLOB(istructs.AppQName_test1_app1, ws.WSID, blobSUUID, opts...)
+		require.NoError(err)
+	}
+
+	t.Run("APIv1 persistent BLOB read with the owner token returns the content", func(t *testing.T) {
+		require := require.New(t)
+		resp := readAPIv1BLOB(require, persistentBLOBID, httpu.WithAuthorizeBy(ws.Owner.Token))
+		require.Equal(expBLOB, []byte(resp.Body))
+	})
+
+	t.Run("APIv1 persistent BLOB read without a token is forbidden", func(t *testing.T) {
+		readAPIv1BLOB(require.New(t), persistentBLOBID, httpu.Expect403())
+	})
+
+	t.Run("APIv1 persistent BLOB read with the token of a non-owner is forbidden", func(t *testing.T) {
+		readAPIv1BLOB(require.New(t), persistentBLOBID, httpu.WithAuthorizeBy(nonOwnerToken), httpu.Expect403())
+	})
+
+	t.Run("APIv1 temporary BLOB read with the owner token returns the content", func(t *testing.T) {
+		require := require.New(t)
+		resp := readAPIv1BLOB(require, string(tempBLOBSUUID), httpu.WithAuthorizeBy(ws.Owner.Token))
+		require.Equal(expBLOB, []byte(resp.Body))
+	})
+
+	t.Run("APIv1 temporary BLOB read without a token is forbidden", func(t *testing.T) {
+		readAPIv1BLOB(require.New(t), string(tempBLOBSUUID), httpu.Expect403())
+	})
+
+	t.Run("APIv2 temporary BLOB read without a token is forbidden", func(t *testing.T) {
+		readAPIv2TempBLOB(require.New(t), tempBLOBSUUID, httpu.Expect403())
+	})
+
+	// the token is checked before the BLOB state is read, so a missing BLOB does not answer 404 to an anonymous caller
+	t.Run("unknown SUUID read without a token is forbidden instead of not found", func(t *testing.T) {
+		require := require.New(t)
+		readAPIv1BLOB(require, string(unknownSUUID), httpu.Expect403())
+		readAPIv2TempBLOB(require, unknownSUUID, httpu.Expect403())
 	})
 }
 

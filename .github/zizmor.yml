@@ -1,0 +1,5 @@
+rules:
+  unpinned-uses:
+    config:
+      policies:
+        "*": ref-pin # exact version tags and the @main references of ci-action are allowed instead of commit hashes

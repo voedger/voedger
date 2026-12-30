@@ -27,5 +27,5 @@ var (
 		iblobstorage.DurationType_90Days: appdef.NewQName(appdef.SysPackage, "RegisterTempBLOB90d"),
 	}
 	registerPersistentBLOBFuncQName = appdef.NewQName(appdef.SysPackage, "UploadBLOBHelper")
-	downloadPersistentBLOBFuncQName = appdef.NewQName(appdef.SysPackage, "DownloadBLOBAuthnz")
+	downloadBLOBAuthnzFuncQName     = appdef.NewQName(appdef.SysPackage, "DownloadBLOBAuthnz")
 )

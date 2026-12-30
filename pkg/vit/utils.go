@@ -30,6 +30,7 @@ import (
 	"github.com/voedger/voedger/pkg/parser"
 	"github.com/voedger/voedger/pkg/registry"
 	"github.com/voedger/voedger/pkg/sys/authnz"
+	"github.com/voedger/voedger/pkg/sys/workspace"
 	"github.com/voedger/voedger/pkg/vit/internal"
 )
 
@@ -158,7 +159,7 @@ func (vit *VIT) waitForWorkspace(wsName string, owner *Principal, parentWSID ist
 	logger.Verbose("workspace", wsName, "awaiting started")
 	opts = append(slices.Clip(opts), httpu.WithDefaultAuthorize(owner.Token))
 	for time.Now().Before(deadline) {
-		resp := vit.QueryApp(owner.AppQName, parentWSID, "sys.QueryChildWorkspaceByName", map[string]any{"WSName": wsName}, opts...)
+		resp := vit.QueryApp(owner.AppQName, parentWSID, workspace.QNameQueryChildWorkspaceByName, map[string]any{"WSName": wsName}, opts...)
 		row := resp.Result()
 		wsid := istructs.WSID(row["WSID"].(float64))
 		wsError := row["WSError"].(string)

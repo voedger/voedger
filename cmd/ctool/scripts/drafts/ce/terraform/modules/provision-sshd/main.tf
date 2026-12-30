@@ -5,11 +5,12 @@
 variable "ssh_private_ips" {
   description = "Private node IPs"
   type        = list(string)
-  default     = []  # Make it an empty list by default
+  default     = [] # Make it an empty list by default
 }
 
 variable "ssh_private_key" {}
 
+variable "ssh_host_public_key" {}
 
 resource "null_resource" "configure_ssh" {
   count = length(var.ssh_private_ips)
@@ -27,8 +28,9 @@ resource "null_resource" "configure_ssh" {
     connection {
       type        = "ssh"
       user        = "ubuntu"
-      private_key = "${var.ssh_private_key}"
-      host        = "${var.ssh_private_ips[count.index]}"
+      private_key = var.ssh_private_key
+      host_key    = var.ssh_host_public_key
+      host        = var.ssh_private_ips[count.index]
       agent       = false
     }
   }

@@ -76,6 +76,7 @@ var (
 	QNameApp1_ViewCategoryIdx                = appdef.NewQName(app1PkgName, "CategoryIdx")
 	QNameApp1_ViewDailyIdx                   = appdef.NewQName(app1PkgName, "DailyIdx")
 	QNameApp1_ViewDailyIdxSmall              = appdef.NewQName(app1PkgName, "DailyIdxSmall")
+	QNameApp1_ViewDailyIdxInt64              = appdef.NewQName(app1PkgName, "DailyIdxInt64")
 	QNameApp1_ViewClients                    = appdef.NewQName(app1PkgName, "Clients")
 	QNameApp1_TestEmailVerificationDoc       = appdef.NewQName(app1PkgName, "Doc")
 	QNameApp1_DocConstraints                 = appdef.NewQName(app1PkgName, "DocConstraints")
@@ -431,33 +432,43 @@ func ProvideApp1(_ builtinapps.APIs, cfg *istructsmem.AppConfigType, _ extension
 					stringValue := cud.AsString(Field_StringValue)
 					offs := int64(event.WLogOffset()) // nolint G115
 
-					skbViewDailyIdx, err := s.KeyBuilder(sys.Storage_View, QNameApp1_ViewDailyIdx)
-					if err != nil {
-						return err
+					// the DailyIdx views differ only in the integer kinds of their key fields
+					putDailyIdxRecord := func(view appdef.QName, putKey func(kb istructs.IStateKeyBuilder)) error {
+						kb, err := s.KeyBuilder(sys.Storage_View, view)
+						if err != nil {
+							return err
+						}
+						putKey(kb)
+						vb, err := intents.NewValue(kb)
+						if err != nil {
+							return err
+						}
+						vb.PutString(Field_StringValue, stringValue)
+						vb.PutInt64(state.ColOffset, offs)
+						return nil
 					}
-					skbViewDailyIdx.PutInt32(Field_Year, year)
-					skbViewDailyIdx.PutInt32(Field_Month, month)
-					skbViewDailyIdx.PutInt32(Field_Day, day)
-					svbViewDailyIdx, err := intents.NewValue(skbViewDailyIdx)
-					if err != nil {
-						return err
-					}
-					svbViewDailyIdx.PutString(Field_StringValue, stringValue)
-					svbViewDailyIdx.PutInt64(state.ColOffset, offs)
 
-					skbViewDailyIdxSmall, err := s.KeyBuilder(sys.Storage_View, QNameApp1_ViewDailyIdxSmall)
-					if err != nil {
+					if err := putDailyIdxRecord(QNameApp1_ViewDailyIdx, func(kb istructs.IStateKeyBuilder) {
+						kb.PutInt32(Field_Year, year)
+						kb.PutInt32(Field_Month, month)
+						kb.PutInt32(Field_Day, day)
+					}); err != nil {
 						return err
 					}
-					skbViewDailyIdxSmall.PutInt16(Field_Year, int16(year)) //nolint G115
-					skbViewDailyIdxSmall.PutInt8(Field_Month, int8(month)) //nolint G115
-					skbViewDailyIdxSmall.PutInt8(Field_Day, int8(day))     //nolint G115
-					svbViewDailyIdxSmall, err := intents.NewValue(skbViewDailyIdxSmall)
-					if err != nil {
+					if err := putDailyIdxRecord(QNameApp1_ViewDailyIdxSmall, func(kb istructs.IStateKeyBuilder) {
+						kb.PutInt16(Field_Year, int16(year)) //nolint G115
+						kb.PutInt8(Field_Month, int8(month)) //nolint G115
+						kb.PutInt8(Field_Day, int8(day))     //nolint G115
+					}); err != nil {
 						return err
 					}
-					svbViewDailyIdxSmall.PutString(Field_StringValue, stringValue)
-					svbViewDailyIdxSmall.PutInt64(state.ColOffset, offs)
+					if err := putDailyIdxRecord(QNameApp1_ViewDailyIdxInt64, func(kb istructs.IStateKeyBuilder) {
+						kb.PutInt64(Field_Year, int64(year))
+						kb.PutInt64(Field_Month, int64(month))
+						kb.PutInt64(Field_Day, int64(day))
+					}); err != nil {
+						return err
+					}
 				}
 				return nil
 			},

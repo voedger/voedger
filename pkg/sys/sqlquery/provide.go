@@ -16,7 +16,7 @@ import (
 func Provide(sr istructsmem.IStatelessResources, federation federation.IFederation, itokens itokens.ITokens,
 	blobHandlerPtr blobprocessor.IRequestHandlerPtr, requestSenderPtr bus.IRequestSenderPtr) {
 	sr.AddQueries(appdef.SysPackagePath, istructsmem.NewQueryFunction(
-		appdef.NewQName(appdef.SysPackage, "SqlQuery"),
+		QNameQrySqlQuery,
 		provideExecQrySQLQuery(federation, itokens, blobHandlerPtr, requestSenderPtr),
 	))
 }

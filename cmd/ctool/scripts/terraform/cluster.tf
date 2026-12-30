@@ -11,14 +11,14 @@ resource "aws_vpc" "cluster_vpc" {
 }
 
 resource "aws_placement_group" "cluster_placement_group" {
-  name = "Cluster group"
+  name     = "Cluster group"
   strategy = "cluster"
 }
 
 resource "aws_subnet" "cluster_subnet" {
-  vpc_id            = aws_vpc.cluster_vpc.id
-  cidr_block        = "10.0.0.0/24"
-  availability_zone = "us-east-2a"
+  vpc_id                  = aws_vpc.cluster_vpc.id
+  cidr_block              = "10.0.0.0/24"
+  availability_zone       = "us-east-2a"
   map_public_ip_on_launch = true
   tags = {
     Name = "cluster"
@@ -26,9 +26,9 @@ resource "aws_subnet" "cluster_subnet" {
 }
 
 resource "aws_network_interface" "node" {
-  for_each = { for node in var.included_nodes : node => local.node_configurations[node] }
-  subnet_id   = aws_subnet.cluster_subnet.id
-  private_ips = [each.value.private_ip]
+  for_each        = { for node in var.included_nodes : node => local.node_configurations[node] }
+  subnet_id       = aws_subnet.cluster_subnet.id
+  private_ips     = [each.value.private_ip]
   security_groups = [aws_security_group.cluster_hosts.id]
   tags = {
     Name = "${each.key}_interface"
@@ -36,8 +36,8 @@ resource "aws_network_interface" "node" {
 }
 
 resource "aws_instance" "node" {
-  for_each = aws_network_interface.node
-  ami = "ami-0568936c8d2b91c4e"
+  for_each      = aws_network_interface.node
+  ami           = "ami-0568936c8d2b91c4e"
   instance_type = "i3.large"
   root_block_device {
     volume_size = "30"
@@ -48,7 +48,16 @@ resource "aws_instance" "node" {
     network_interface_id = each.value.id
     device_index         = 0
   }
-  key_name = "amazonKey"
+  # Authorize the client key of the run, and replace the host keys of the AMI with the host key of the run
+  user_data = "#cloud-config\n${yamlencode({
+    ssh_authorized_keys = [var.ssh_public_key]
+    ssh_deletekeys      = true
+    ssh_genkeytypes     = []
+    ssh_keys = {
+      ed25519_private = "${chomp(var.ssh_host_private_key)}\n"
+      ed25519_public  = var.ssh_host_public_key
+    }
+  })}"
   tags = {
     Name = each.key
   }
@@ -64,23 +73,25 @@ resource "aws_route53_record" "app-node-01_instance_record" {
 }
 
 module "instance_sshd_provisioners" {
-  source           = "./modules/provision-sshd"
-  ssh_private_key  = var.ssh_private_key
-  ssh_private_ips = [for instance in aws_instance.node : instance.public_ip]
+  source              = "./modules/provision-sshd"
+  ssh_private_key     = var.ssh_private_key
+  ssh_host_public_key = var.ssh_host_public_key
+  ssh_private_ips     = [for instance in aws_instance.node : instance.public_ip]
 
   depends_on = [aws_instance.node]
 }
 
 module "instance_ctool_provision" {
-  source           = "./modules/provision-ctool"
+  source = "./modules/provision-ctool"
 
-  ssh_private_key  = var.ssh_private_key
-  git_commit_id = var.git_commit_id
-  git_repo_url = var.git_repo_url
-  ssh_port = var.ssh_port
-  ctool_node = aws_instance.node["node_00"].public_ip
+  ssh_private_key     = var.ssh_private_key
+  ssh_host_public_key = var.ssh_host_public_key
+  git_commit_id       = var.git_commit_id
+  git_repo_url        = var.git_repo_url
+  ssh_port            = var.ssh_port
+  ctool_node          = aws_instance.node["node_00"].public_ip
 
-  depends_on = [ module.instance_sshd_provisioners ]
+  depends_on = [module.instance_sshd_provisioners]
 }
 
 resource "aws_route53_record" "app-node-02_instance_record" {

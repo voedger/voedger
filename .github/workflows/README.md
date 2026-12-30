@@ -2,18 +2,18 @@
 
 ## Workflows Overview
 
-| Workflow                     | Trigger                             | Purpose                            |
-| ---------------------------- | ----------------------------------- | ---------------------------------- |
-| `ci.yml`                     | Push to main (excl. pkg/istorage)   | Run CI tests                       |
-| `ci_pr.yml`                  | PR (excl. pkg/istorage)             | Run CI tests                       |
-| `ci-full.yml`                | Daily 5 AM UTC / manual             | Full test suite with race detector |
-| `ci-pkg-storage.yml`         | Push/PR to pkg/istorage paths       | Run storage backend tests          |
-| `ci_cas.yml`                 | Called by ci-pkg-storage            | Cassandra/ScyllaDB tests           |
-| `ci_amazon.yml`              | Called by ci-pkg-storage            | Amazon DynamoDB tests              |
-| `cp.yml`                     | Reusable workflow                   | Cherry pick commits                |
-| `linkIssue.yml`              | Issue closed                        | Link issue to milestone            |
-| `unlinkIssue.yml`            | Issue reopened                      | Unlink issue from milestone        |
-| `ctool-integration-test.yml` | Manual                              | Integration tests for ctool        |
+| Workflow                     | Trigger                                     | Purpose                            |
+| ---------------------------- | ------------------------------------------- | ---------------------------------- |
+| `ci.yml`                     | Push to main (excl. pkg/istorage)           | Run CI tests                       |
+| `ci_pr.yml`                  | PR (excl. pkg/istorage)                     | Run CI tests                       |
+| `ci-full.yml`                | Daily 5 AM UTC / manual                     | Full test suite with race detector |
+| `ci-pkg-storage.yml`         | Push/PR to pkg/istorage paths               | Run storage backend tests          |
+| `ci_cas.yml`                 | Called by ci-pkg-storage                    | Cassandra/ScyllaDB tests           |
+| `ci_amazon.yml`              | Called by ci-pkg-storage                    | Amazon DynamoDB tests              |
+| `cp.yml`                     | Issue opened with a cprc or cprelease title | Cherry pick commits                |
+| `linkIssue.yml`              | Issue closed                                | Link issue to milestone            |
+| `unlinkIssue.yml`            | Issue reopened                              | Unlink issue from milestone        |
+| `ctool-integration-test.yml` | Manual                                      | Integration tests for ctool        |
 
 ---
 
@@ -41,10 +41,11 @@ secrets:
 2. Checks hidden folders
 3. Checks bash script headers
 4. Checks copyright notices
-5. Validates go.mod (no local replaces)
-6. Runs tests
-7. Runs linters (golangci-lint)
-8. Runs vulnerability check (govulncheck)
+5. Checks workflows and actions with actionlint and zizmor
+6. Validates go.mod (no local replaces)
+7. Runs tests
+8. Runs linters (golangci-lint)
+9. Runs vulnerability check (govulncheck)
 
 ### ci_pr.yml
 
@@ -58,7 +59,7 @@ with:
   go_race: "false"
   install_tinygo: "true"
 secrets:
-  reporeading_token: ${{ secrets.REPOREADING_TOKEN }}
+  reporeading_token: ${{ secrets.GITHUB_TOKEN }}
 ```
 
 **Additional checks:**
@@ -96,15 +97,14 @@ Auto-detects Go version from go.work/go.mod.
 
 ## CI-Action Scripts Used
 
-Scripts called from `https://raw.githubusercontent.com/untillpro/ci-action/main/scripts/`:
+The milestone workflows take their scripts from the `untillpro/ci-action/bundled-scripts@main` action, which exports the folder of the scripts as `CI_ACTION_SCRIPTS`:
 
-| Script                | Used By         | Purpose                       |
-| --------------------- | --------------- | ----------------------------- |
-| `add-issue-commit.sh` | cp.yml          | Add comment to GitHub issue   |
-| `cp.sh`               | cp.yml          | Cherry pick commits to branch |
-| `close-issue.sh`      | cp.yml          | Close GitHub issue            |
-| `linkmilestone.sh`    | linkIssue.yml   | Link issue to milestone       |
-| `unlinkmilestone.sh`  | unlinkIssue.yml | Remove milestone from issue   |
+| Script               | Used By         | Purpose                     |
+| -------------------- | --------------- | --------------------------- |
+| `linkmilestone.sh`   | linkIssue.yml   | Link issue to milestone     |
+| `unlinkmilestone.sh` | unlinkIssue.yml | Remove milestone from issue |
+
+The cherry-pick scripts `add-issue-commit.sh`, `cp.sh` and `close-issue.sh` run inside the ci-action `cp.yml`, which takes them from the same bundled scripts.
 
 ---
 
@@ -155,6 +155,34 @@ Links closed issue to milestone using `linkmilestone.sh`.
 ### unlinkIssue.yml (Issue reopened)
 
 Unlinks issue from milestone using `unlinkmilestone.sh`.
+
+## Workflow checks
+
+The `Validate code` job of the ci-action [ci.yml](https://github.com/untillpro/ci-action/blob/main/.github/workflows/ci.yml) runs the workflow checks:
+
+- Run in: every run of `ci.yml`, `ci_pr.yml` and `ci-full.yml`; `ci.yml` and `ci_pr.yml` do not run when all changes are in `pkg/istorage/**`
+- Runs actionlint, with ShellCheck on the `run` scripts, and zizmor on all workflows and composite actions of voedger
+- The check steps, the runner and the tool versions come from ci-action
+- Configuration, kept in voedger: [actionlint.yaml](../actionlint.yaml) and [zizmor.yml](../zizmor.yml)
+- A finding fails `Validate code`, and then the Go tests do not start
+
+## ctool integration test
+
+`ctool-integration-test.yml`:
+
+- Triggered by: manual start with the cluster type `n1` (CE) or `n5` (SE)
+- `deploy` job: creates a cluster with the current ctool and runs the cluster tests
+- `upgrade` job: after `deploy`, creates a cluster with an earlier ctool commit, upgrades it to the current ctool and runs the cluster tests
+- Main steps of each job:
+  1. Generate an SSH client key and an SSH host key of the run
+  2. Create the infrastructure in AWS with Terraform, through [infrastructure-create-action](../actions/infrastructure-create-action/action.yml); cloud-init installs both keys on every node
+  3. Initialize the cluster and run the tests over SSH, with host key verification
+  4. Destroy the infrastructure, and delete the Terraform files and the keys, also after a failure
+
+## Credentials and dependencies
+
+- Permissions and the Repository Secrets of each workflow: [Permissions](../../uspecs/specs/devops/dev/arch.md#permissions)
+- Action references, tool versions and Dependabot updates: [Dependency references](../../uspecs/specs/devops/dev/arch.md#dependency-references)
 
 ---
 

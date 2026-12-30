@@ -82,17 +82,20 @@ jobs:
             esac
           done < "$CHANGED_FILES_FILE"
 
-          echo "cas_changed=$CAS_CHANGED" >> "$GITHUB_OUTPUT"
-          echo "amazon_changed=$AMAZON_CHANGED" >> "$GITHUB_OUTPUT"
-          echo "others_changed=$OTHERS_CHANGED" >> "$GITHUB_OUTPUT"
-          echo "ttlstorage_changed=$TTLSTORAGE_CHANGED" >> "$GITHUB_OUTPUT"
-          echo "elections_changed=$ELECTIONS_CHANGED" >> "$GITHUB_OUTPUT"
+          {
+            echo "cas_changed=$CAS_CHANGED"
+            echo "amazon_changed=$AMAZON_CHANGED"
+            echo "others_changed=$OTHERS_CHANGED"
+            echo "ttlstorage_changed=$TTLSTORAGE_CHANGED"
+            echo "elections_changed=$ELECTIONS_CHANGED"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Checkout repository
         if: github.event_name == 'push'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 2  # Ensure we have history for comparison
+          persist-credentials: false
 
       - name: Check changed files
         if: github.event_name == 'push'
@@ -115,41 +118,43 @@ jobs:
 
           # Check if files were changed in respective folders
           OTHERS_CHANGED=true
-          if echo "$CHANGED_FILES" | grep -q "^pkg/istorage/cas/"; then
+          if grep -q "^pkg/istorage/cas/" <<< "$CHANGED_FILES"; then
             CAS_CHANGED=true
             OTHERS_CHANGED=false
           fi
 
-          if echo "$CHANGED_FILES" | grep -q "^pkg/istorage/amazondb/"; then
+          if grep -q "^pkg/istorage/amazondb/" <<< "$CHANGED_FILES"; then
             AMAZON_CHANGED=true
             OTHERS_CHANGED=false
           fi
 
-          if echo "$CHANGED_FILES" | grep -q "^pkg/istorage/bbolt/"; then
+          if grep -q "^pkg/istorage/bbolt/" <<< "$CHANGED_FILES"; then
             OTHERS_CHANGED=false
           fi
-          if echo "$CHANGED_FILES" | grep -q "^pkg/istorage/mem/"; then
+          if grep -q "^pkg/istorage/mem/" <<< "$CHANGED_FILES"; then
             OTHERS_CHANGED=false
           fi
-          if echo "$CHANGED_FILES" | grep -q "^pkg/istorage/provider/"; then
+          if grep -q "^pkg/istorage/provider/" <<< "$CHANGED_FILES"; then
             OTHERS_CHANGED=false
           fi
 
-          if echo "$CHANGED_FILES" | grep -q "^pkg/vvm/storage/"; then
+          if grep -q "^pkg/vvm/storage/" <<< "$CHANGED_FILES"; then
             TTLSTORAGE_CHANGED=true
             OTHERS_CHANGED=false
           fi
 
-          if echo "$CHANGED_FILES" | grep -q "^pkg/elections/"; then
+          if grep -q "^pkg/elections/" <<< "$CHANGED_FILES"; then
             ELECTIONS_CHANGED=true
             OTHERS_CHANGED=false
           fi
 
-          echo "cas_changed=$CAS_CHANGED" >> $GITHUB_OUTPUT
-          echo "amazon_changed=$AMAZON_CHANGED" >> $GITHUB_OUTPUT
-          echo "others_changed=$OTHERS_CHANGED" >> $GITHUB_OUTPUT
-          echo "ttlstorage_changed=$TTLSTORAGE_CHANGED" >> $GITHUB_OUTPUT
-          echo "elections_changed=$ELECTIONS_CHANGED" >> $GITHUB_OUTPUT
+          {
+            echo "cas_changed=$CAS_CHANGED"
+            echo "amazon_changed=$AMAZON_CHANGED"
+            echo "others_changed=$OTHERS_CHANGED"
+            echo "ttlstorage_changed=$TTLSTORAGE_CHANGED"
+            echo "elections_changed=$ELECTIONS_CHANGED"
+          } >> "$GITHUB_OUTPUT"
 
   trigger_cas:
     needs: determine_changes
@@ -166,7 +171,7 @@ jobs:
         (needs.determine_changes.outputs.others_changed == 'true' ||
         needs.determine_changes.outputs.others_changed_push == 'true')
       )
-    uses: ./.github/workflows/ci_cas.yml
+    uses: $/.github/workflows/ci_cas.yml
     secrets:
       personaltoken: ${{ github.event_name == 'push' && secrets.REPOREADING_TOKEN || secrets.GITHUB_TOKEN }}
 
@@ -185,6 +190,6 @@ jobs:
         (needs.determine_changes.outputs.others_changed == 'true' ||
         needs.determine_changes.outputs.others_changed_push == 'true')
       )
-    uses: ./.github/workflows/ci_amazon.yml
+    uses: $/.github/workflows/ci_amazon.yml
     secrets:
       personaltoken: ${{ github.event_name == 'push' && secrets.REPOREADING_TOKEN || secrets.GITHUB_TOKEN }}

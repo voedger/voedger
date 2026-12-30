@@ -1,0 +1,9 @@
+# GitHub supports this syntax, but the actionlint version of the ci-action shared CI does not know it yet.
+# Remove each entry when ci-action moves to an actionlint version that accepts the syntax.
+paths:
+  .github/workflows/*.yml:
+    ignore:
+      # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idstepsuses
+      - 'specifying action "\$/[a-z0-9._/-]+" in invalid format because ref is missing'
+      # https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows
+      - 'reusable workflow call "\$/[a-z0-9._/-]+" at "uses" is not following the format'

@@ -66,19 +66,20 @@ func queryRowsProcessor(ctx context.Context, qw *queryWork) (err error) {
 		return nil
 	}
 	oo := make([]*pipeline.WiredOperator, 0)
-	if qw.queryParams.Constraints != nil && len(qw.queryParams.Constraints.Include) != 0 {
-		oo = append(oo, pipeline.WireAsyncOperator("Include", newInclude(qw, false)))
-	}
-	if qw.queryParams.Constraints != nil && (len(qw.queryParams.Constraints.Order) != 0 || qw.queryParams.Constraints.Skip > 0 || qw.queryParams.Constraints.Limit > 0) {
-		oo = append(oo, pipeline.WireAsyncOperator("Aggregator", newAggregator(qw.queryParams)))
-	}
 	resultType := qw.appStructs.AppDef().Type(result.QName())
 	o, err := newFilter(qw, resultType.(appdef.IWithFields).Fields())
 	if err != nil {
 		return err
 	}
 	if o != nil {
+		// filter first, so that Aggregator applies skip and limit to the matching results only
 		oo = append(oo, pipeline.WireAsyncOperator("Filter", o))
+	}
+	if qw.queryParams.Constraints != nil && len(qw.queryParams.Constraints.Include) != 0 {
+		oo = append(oo, pipeline.WireAsyncOperator("Include", newInclude(qw, false)))
+	}
+	if qw.queryParams.Constraints != nil && (len(qw.queryParams.Constraints.Order) != 0 || qw.queryParams.Constraints.Skip > 0 || qw.queryParams.Constraints.Limit > 0) {
+		oo = append(oo, pipeline.WireAsyncOperator("Aggregator", newAggregator(qw.queryParams)))
 	}
 	if qw.queryParams.Constraints != nil && len(qw.queryParams.Constraints.Keys) != 0 {
 		oo = append(oo, pipeline.WireAsyncOperator("Keys", newKeys(qw.queryParams.Constraints.Keys)))

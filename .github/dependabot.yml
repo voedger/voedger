@@ -1,0 +1,27 @@
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories:
+      - / # .github/workflows
+      - /.github/actions/*
+    schedule:
+      interval: weekly
+    # Do not adopt a release before the community can detect a compromised version
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: terraform
+    directories:
+      - /cmd/ctool/scripts/terraform
+      - /cmd/ctool/scripts/drafts/ce/terraform
+    schedule:
+      interval: weekly
+    # Do not adopt a release before the community can detect a compromised version
+    cooldown:
+      default-days: 7
+    groups:
+      terraform:
+        patterns: ["*"]

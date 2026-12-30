@@ -45,6 +45,20 @@ type invitesFeatureSubject struct {
 	isActive    bool
 }
 
+// invitesFeatureMembership is the Subject state that a membership check waits for.
+// An empty roles or inviteEmail is not part of the wait.
+type invitesFeatureMembership struct {
+	isActive    bool
+	roles       string
+	inviteEmail string
+}
+
+func (m invitesFeatureMembership) matches(subject invitesFeatureSubject) bool {
+	return subject.isActive == m.isActive &&
+		(m.roles == "" || subject.roles == m.roles) &&
+		(m.inviteEmail == "" || subject.inviteEmail == m.inviteEmail)
+}
+
 // [~server.invites.invite/it~impl]
 func TestInvites(t *testing.T) {
 	t.Run("invites: scn: Workspace owner sends an invitation", func(t *testing.T) {
@@ -178,7 +192,7 @@ func TestInvites(t *testing.T) {
 		acceptInvitesFeatureInvitation(t, f, inviteID, principal, verificationCode)
 
 		// Then User Login "jsmith@example.com" becomes a member of Workspace "Acme"
-		subject := requireInvitesFeatureMembership(t, f, f.email, true)
+		subject := requireInvitesFeatureMembership(t, f, f.email, invitesFeatureMembership{isActive: true, roles: initialRoles, inviteEmail: f.email})
 		require.Equal(t, initialRoles, subject.roles)
 		require.Equal(t, f.email, subject.inviteEmail)
 
@@ -210,7 +224,7 @@ func TestInvites(t *testing.T) {
 		acceptInvitesFeatureInvitation(t, f, inviteID, principal, verificationCode)
 
 		// Then User Login "jsmith@example.com" becomes a member of Workspace "Acme"
-		subject := requireInvitesFeatureMembership(t, f, f.email, true)
+		subject := requireInvitesFeatureMembership(t, f, f.email, invitesFeatureMembership{isActive: true, roles: initialRoles, inviteEmail: alias})
 		require.Equal(t, initialRoles, subject.roles)
 		require.Equal(t, alias, subject.inviteEmail)
 
@@ -308,7 +322,7 @@ func TestInvites(t *testing.T) {
 		acceptInvitesFeatureInvitation(t, f, newInviteID, principal, newCode)
 
 		// Then User Login "jsmith@example.com" remains an active member of Workspace "Acme"
-		subject := requireInvitesFeatureMembership(t, f, f.email, true)
+		subject := requireInvitesFeatureMembership(t, f, f.email, invitesFeatureMembership{isActive: true, roles: newRoles, inviteEmail: alias})
 
 		// And Workspace "Acme" has exactly one membership for User Login "jsmith@example.com"
 		require.Len(t, getInvitesFeatureSubjects(t, f, f.email), 1)
@@ -352,7 +366,7 @@ func TestInvites(t *testing.T) {
 		acceptInvitesFeatureInvitation(t, f, newInviteID, principal, newCode)
 
 		// Then User Login "jsmith@example.com" remains an active member of Workspace "Acme"
-		subject := requireInvitesFeatureMembership(t, f, f.email, true)
+		subject := requireInvitesFeatureMembership(t, f, f.email, invitesFeatureMembership{isActive: true, roles: newRoles, inviteEmail: f.email})
 
 		// And Workspace "Acme" has exactly one membership for User Login "jsmith@example.com"
 		require.Len(t, getInvitesFeatureSubjects(t, f, f.email), 1)
@@ -395,7 +409,7 @@ func TestInvites(t *testing.T) {
 
 		// Then the response status is "400 Bad Request"
 		// And User Login "jsmith@example.com" remains an active member of Workspace "Acme"
-		subject := requireInvitesFeatureMembership(t, f, f.email, true)
+		subject := requireInvitesFeatureMembership(t, f, f.email, invitesFeatureMembership{isActive: true, roles: newRoles})
 
 		// And User Login "jsmith@example.com" has Role "app1pkg.SpecialAPITokenRole" in Workspace "Acme"
 		require.Equal(t, newRoles, subject.roles)
@@ -425,7 +439,7 @@ func TestInvites(t *testing.T) {
 
 		// Then the response status is "400 Bad Request"
 		// And User Login "jsmith@example.com" remains an active member of Workspace "Acme"
-		subject := requireInvitesFeatureMembership(t, f, f.email, true)
+		subject := requireInvitesFeatureMembership(t, f, f.email, invitesFeatureMembership{isActive: true, roles: newRoles})
 
 		// And User Login "jsmith@example.com" has Role "app1pkg.SpecialAPITokenRole" in Workspace "Acme"
 		require.Equal(t, newRoles, subject.roles)
@@ -463,12 +477,12 @@ func TestInvites(t *testing.T) {
 			f := newInvitesFeatureFixture(t, "fallback")
 			principal, alias := setInvitesFeatureAlias(t, f)
 			previousInviteID, newInviteID, newCode := prepareInvitesFeatureReplacement(t, f, principal, f.email, alias)
-			subject := requireInvitesFeatureMembership(t, f, f.email, true)
+			subject := requireInvitesFeatureMembership(t, f, f.email, invitesFeatureMembership{isActive: true})
 			setInvitesFeatureSubjectInviteEmail(t, f, subject.id, tc.inviteEmail(f, alias))
 
 			acceptInvitesFeatureInvitation(t, f, newInviteID, principal, newCode)
 
-			subject = requireInvitesFeatureMembership(t, f, f.email, true)
+			subject = requireInvitesFeatureMembership(t, f, f.email, invitesFeatureMembership{isActive: true, roles: newRoles, inviteEmail: alias})
 			require.Equal(t, alias, subject.inviteEmail)
 			require.Equal(t, newRoles, subject.roles)
 			require.Equal(t, invite.State_Cancelled, getInvitesFeatureInvitation(t, f, previousInviteID).state)
@@ -480,7 +494,7 @@ func TestInvites(t *testing.T) {
 		f := newInvitesFeatureFixture(t, "fallback_wrong_subject")
 		principal, alias := setInvitesFeatureAlias(t, f)
 		previousInviteID, newInviteID, newCode := prepareInvitesFeatureReplacement(t, f, principal, f.email, alias)
-		subject := requireInvitesFeatureMembership(t, f, f.email, true)
+		subject := requireInvitesFeatureMembership(t, f, f.email, invitesFeatureMembership{isActive: true})
 
 		otherEmail := fmt.Sprintf("other_%d@example.com", f.vit.NextNumber())
 		otherLogin := f.vit.SignUp(otherEmail, "password", istructs.AppQName_test1_app1)
@@ -491,7 +505,7 @@ func TestInvites(t *testing.T) {
 
 		acceptInvitesFeatureInvitation(t, f, newInviteID, principal, newCode)
 
-		subject = requireInvitesFeatureMembership(t, f, f.email, true)
+		subject = requireInvitesFeatureMembership(t, f, f.email, invitesFeatureMembership{isActive: true, roles: newRoles, inviteEmail: alias})
 		require.Equal(t, alias, subject.inviteEmail)
 		require.Equal(t, newRoles, subject.roles)
 		require.Equal(t, invite.State_Cancelled, getInvitesFeatureInvitation(t, f, previousInviteID).state)
@@ -506,7 +520,7 @@ func TestInvites(t *testing.T) {
 
 		// And User Login "jsmith@example.com" is an active member of Workspace "Acme" with Role "app1pkg.LimitedAccessRole"
 		previousInviteID, newInviteID, newCode := prepareInvitesFeatureReplacement(t, f, principal, f.email, alias)
-		subject := requireInvitesFeatureMembership(t, f, f.email, true)
+		subject := requireInvitesFeatureMembership(t, f, f.email, invitesFeatureMembership{isActive: true})
 
 		// And the membership has no identifiable previous controlling invitation
 		missingInviteEmail := fmt.Sprintf("missing_%d@example.com", f.vit.NextNumber())
@@ -523,7 +537,7 @@ func TestInvites(t *testing.T) {
 			it.Expect409(fmt.Sprintf("A workspace membership is already active for canonical login %q. The existing accepted invitation must be cancelled manually before another invitation can be accepted.", f.email)))
 
 		// And User Login "jsmith@example.com" remains an active member of Workspace "Acme" with Role "app1pkg.LimitedAccessRole"
-		subject = requireInvitesFeatureMembership(t, f, f.email, true)
+		subject = requireInvitesFeatureMembership(t, f, f.email, invitesFeatureMembership{isActive: true, roles: initialRoles, inviteEmail: missingInviteEmail})
 		require.Equal(t, initialRoles, subject.roles)
 		require.Equal(t, missingInviteEmail, subject.inviteEmail)
 
@@ -541,14 +555,14 @@ func TestInvites(t *testing.T) {
 		f.vit.PostWS(f.ws, "c.sys.InitiateCancelAcceptedInvite", fmt.Sprintf(`{"args":{"InviteID":%d}}`, currentInviteID))
 		WaitForInviteState(f.vit, f.ws, currentInviteID, invite.State_Joined, invite.State_Cancelled)
 
-		subject := requireInvitesFeatureMembership(t, f, f.email, false)
+		subject := requireInvitesFeatureMembership(t, f, f.email, invitesFeatureMembership{isActive: false, inviteEmail: alias})
 		require.Equal(t, alias, subject.inviteEmail)
 		require.False(t, findCDocJoinedWorkspaceByInvitingWorkspaceWSIDAndLogin(f.vit, f.ws.WSID, principal).isActive)
 
 		_, canonicalCode := resendInvitesFeatureInvitation(t, f, previousInviteID, f.email, initialRoles)
 		acceptInvitesFeatureInvitation(t, f, previousInviteID, principal, canonicalCode)
 
-		subject = requireInvitesFeatureMembership(t, f, f.email, true)
+		subject = requireInvitesFeatureMembership(t, f, f.email, invitesFeatureMembership{isActive: true, inviteEmail: f.email})
 		require.Equal(t, f.email, subject.inviteEmail)
 		require.Equal(t, invite.State_Joined, getInvitesFeatureInvitation(t, f, previousInviteID).state)
 	})
@@ -562,14 +576,14 @@ func TestInvites(t *testing.T) {
 		f.vit.PostWS(f.ws, "c.sys.InitiateLeaveWorkspace", "{}", httpu.WithAuthorizeBy(principal.Token))
 		WaitForInviteState(f.vit, f.ws, currentInviteID, invite.State_Joined, invite.State_Left)
 
-		subject := requireInvitesFeatureMembership(t, f, f.email, false)
+		subject := requireInvitesFeatureMembership(t, f, f.email, invitesFeatureMembership{isActive: false, inviteEmail: alias})
 		require.Equal(t, alias, subject.inviteEmail)
 		require.False(t, findCDocJoinedWorkspaceByInvitingWorkspaceWSIDAndLogin(f.vit, f.ws.WSID, principal).isActive)
 
 		_, canonicalCode := resendInvitesFeatureInvitation(t, f, previousInviteID, f.email, initialRoles)
 		acceptInvitesFeatureInvitation(t, f, previousInviteID, principal, canonicalCode)
 
-		subject = requireInvitesFeatureMembership(t, f, f.email, true)
+		subject = requireInvitesFeatureMembership(t, f, f.email, invitesFeatureMembership{isActive: true, inviteEmail: f.email})
 		require.Equal(t, f.email, subject.inviteEmail)
 		require.Equal(t, invite.State_Joined, getInvitesFeatureInvitation(t, f, previousInviteID).state)
 	})
@@ -588,7 +602,7 @@ func TestInvites(t *testing.T) {
 		message := f.vit.CaptureEmail()
 
 		// Then User Login "alice@example.com" has Role "app1pkg.SpecialAPITokenRole" in Workspace "Acme"
-		subject := requireInvitesFeatureMembership(t, f, f.email, true)
+		subject := requireInvitesFeatureMembership(t, f, f.email, invitesFeatureMembership{isActive: true, roles: newRoles})
 		require.Equal(t, newRoles, subject.roles)
 
 		// And the user's joined-workspace record has Role "app1pkg.SpecialAPITokenRole"
@@ -617,7 +631,7 @@ func TestInvites(t *testing.T) {
 		WaitForInviteState(f.vit, f.ws, inviteID, invite.State_Joined, invite.State_Cancelled)
 
 		// Then User Login "alice@example.com" is not an active member of Workspace "Acme"
-		requireInvitesFeatureMembership(t, f, f.email, false)
+		requireInvitesFeatureMembership(t, f, f.email, invitesFeatureMembership{isActive: false})
 
 		// And the user's joined-workspace record is inactive
 		require.False(t, findCDocJoinedWorkspaceByInvitingWorkspaceWSIDAndLogin(f.vit, f.ws.WSID, f.principal).isActive)
@@ -638,7 +652,7 @@ func TestInvites(t *testing.T) {
 		WaitForInviteState(f.vit, f.ws, inviteID, invite.State_Joined, invite.State_Left)
 
 		// Then User Login "alice@example.com" is not an active member of Workspace "Acme"
-		requireInvitesFeatureMembership(t, f, f.email, false)
+		requireInvitesFeatureMembership(t, f, f.email, invitesFeatureMembership{isActive: false})
 
 		// And the user's joined-workspace record is inactive
 		require.False(t, findCDocJoinedWorkspaceByInvitingWorkspaceWSIDAndLogin(f.vit, f.ws.WSID, f.principal).isActive)
@@ -663,7 +677,7 @@ func TestInvites(t *testing.T) {
 		acceptInvitesFeatureInvitation(t, f, inviteID, f.principal, newCode)
 
 		// Then User Login "alice@example.com" is an active member of Workspace "Acme"
-		subject := requireInvitesFeatureMembership(t, f, f.email, true)
+		subject := requireInvitesFeatureMembership(t, f, f.email, invitesFeatureMembership{isActive: true, roles: newRoles})
 		require.Equal(t, newRoles, subject.roles)
 
 		// And Workspace "Acme" has exactly one membership for User Login "alice@example.com"
@@ -689,7 +703,7 @@ func TestInvites(t *testing.T) {
 		acceptInvitesFeatureInvitation(t, f, inviteID, f.principal, newCode)
 
 		// Then User Login "alice@example.com" is an active member of Workspace "Acme"
-		subject := requireInvitesFeatureMembership(t, f, f.email, true)
+		subject := requireInvitesFeatureMembership(t, f, f.email, invitesFeatureMembership{isActive: true, roles: newRoles})
 		require.Equal(t, newRoles, subject.roles)
 
 		// And Workspace "Acme" has exactly one membership for User Login "alice@example.com"
@@ -944,21 +958,27 @@ func getInvitesFeatureSubjects(t *testing.T, f *invitesFeatureFixture, login str
 	return subjects
 }
 
-func requireInvitesFeatureMembership(t *testing.T, f *invitesFeatureFixture, login string, isActive bool) invitesFeatureSubject {
+// requireInvitesFeatureMembership waits until q.sys.Collection shows the only Subject of the login
+// with the expected membership, and returns the last Subject read.
+//
+// The invitation can reach Joined through /docs before the collection shows the Subject that the
+// same CUD creates or changes: the command processor writes the records of an event before its sync
+// projectors update the collection view. If the wait ends without a match, the step assertions of
+// the caller report the difference in roles or InviteEmail.
+func requireInvitesFeatureMembership(t *testing.T, f *invitesFeatureFixture, login string, expected invitesFeatureMembership) invitesFeatureSubject {
 	t.Helper()
 	require := require.New(t)
-	// The invitation can reach Joined before its Subject appears in the collection.
 	var subjects []invitesFeatureSubject
 	deadline := it.TestDeadline()
 	for time.Now().Before(deadline) {
 		subjects = getInvitesFeatureSubjects(t, f, login)
-		if len(subjects) > 0 {
+		if len(subjects) > 1 || len(subjects) == 1 && expected.matches(subjects[0]) {
 			break
 		}
 		time.Sleep(min(awaitTime, time.Until(deadline)))
 	}
 	require.Lenf(subjects, 1, "membership for login %q", login)
-	require.Equal(isActive, subjects[0].isActive)
+	require.Equal(expected.isActive, subjects[0].isActive)
 	return subjects[0]
 }
 

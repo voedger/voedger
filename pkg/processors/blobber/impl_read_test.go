@@ -24,6 +24,18 @@ import (
 	"github.com/voedger/voedger/pkg/processors"
 )
 
+// newSenderAllowingBLOBRead answers q.sys.DownloadBLOBAuthnz with an empty successful response and any other request with 501
+func newSenderAllowingBLOBRead() bus.IRequestSender {
+	qNameDownloadBLOBAuthnz := appdef.NewQName(appdef.SysPackage, "DownloadBLOBAuthnz")
+	return bus.NewIRequestSender(testingu.MockTime, func(_ context.Context, req bus.Request, responder bus.IResponder) {
+		if req.QName != qNameDownloadBLOBAuthnz {
+			bus.ReplyErrf(responder, http.StatusNotImplemented, "unexpected request ", req.QName)
+			return
+		}
+		responder.StreamJSON(http.StatusOK).Close(nil)
+	})
+}
+
 func TestBLOBReadLogging(t *testing.T) {
 	logCap := logger.StartCapture(t, logger.LogLevelVerbose)
 
@@ -47,6 +59,7 @@ func TestBLOBReadLogging(t *testing.T) {
 			okResponseIniter:      func(_ ...string) io.Writer { return io.Discard },
 			errorResponder:        func(_ coreutils.SysError) {},
 			done:                  make(chan interface{}),
+			requestSender:         newSenderAllowingBLOBRead(),
 			existingBLOBIDOrSUUID: "42",
 		}
 		bw := &blobWorkpiece{blobMessage: msg}
@@ -136,6 +149,7 @@ func TestBLOBReadLogging(t *testing.T) {
 			okResponseIniter:      func(_ ...string) io.Writer { return io.Discard },
 			errorResponder:        func(se coreutils.SysError) { capturedErr = se },
 			done:                  make(chan interface{}),
+			requestSender:         newSenderAllowingBLOBRead(),
 			existingBLOBIDOrSUUID: "42",
 		}
 		bw := &blobWorkpiece{blobMessage: msg}

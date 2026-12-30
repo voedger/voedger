@@ -9,6 +9,8 @@ variable "ctool_node" {
 
 variable "ssh_private_key" {}
 
+variable "ssh_host_public_key" {}
+
 variable "git_repo_url" {
   description = "URL of the Git repository for ctool"
   type        = string
@@ -16,9 +18,9 @@ variable "git_repo_url" {
 }
 
 variable "ssh_port" {
-    description = "SSH port for ctool building"
-    type        = number
-    default     = 22
+  description = "SSH port for ctool building"
+  type        = number
+  default     = 22
 }
 
 variable "git_commit_id" {}
@@ -29,7 +31,8 @@ resource "null_resource" "build_ctool" {
     inline = [
       "echo 'Commit id: ' ${var.git_commit_id}",
       "chmod 755 /tmp/amazonKey.pem",
-      "curl -L https://git.io/vQhTU | bash -s -- --version 1.21.4",
+      "mkdir -p $HOME/.go",
+      "curl -fsSL https://go.dev/dl/go1.27.5.linux-amd64.tar.gz | tar -xz -C $HOME/.go --strip-components=1",
       "git clone ${var.git_repo_url}",
       "cd voedger",
       var.git_commit_id != "" ? "git checkout ${var.git_commit_id} && git log -n 1" : ":",
@@ -46,6 +49,7 @@ resource "null_resource" "build_ctool" {
     type        = "ssh"
     user        = "ubuntu"
     private_key = var.ssh_private_key
+    host_key    = var.ssh_host_public_key
     host        = var.ctool_node
     port        = var.ssh_port
     agent       = false
