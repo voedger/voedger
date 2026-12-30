@@ -31,7 +31,6 @@ Validation entry points
     [Main branch validation]
     [Daily validation]
     [Storage validation]
-    [Workflow checks]
     [ctool integration test]
 
 Test execution
@@ -66,13 +65,6 @@ Issue automation
 - `[Storage validation]`
   - Handles Pull Request and push events affecting storage or elections paths and selects backend test workflows using changed-file outputs and job conditions
   - impl: [.github/workflows/ci-pkg-storage.yml](../../../../.github/workflows/ci-pkg-storage.yml)
-- `[Workflow checks]`
-  - Calls the ci-action reusable workflow `check_workflows.yml` at `main` for every Pull Request and push to `main`, without path filters, so that it can be a required check
-  - The ci-action workflow runs actionlint, with ShellCheck on the `run` scripts, and zizmor on all workflows and composite actions of voedger, with the voedger configuration in `.github/actionlint.yaml` and `.github/zizmor.yml`; a finding fails the job
-  - The check steps, the runner and the tool versions come from ci-action
-  - impl: [.github/workflows/check-workflows.yml](../../../../.github/workflows/check-workflows.yml)
-  - impl: [.github/actionlint.yaml](../../../../.github/actionlint.yaml)
-  - impl: [.github/zizmor.yml](../../../../.github/zizmor.yml)
 - `[ctool integration test]`
   - Started manually with a cluster type; the `deploy` job creates a cluster with the current ctool, and the `upgrade` job creates one with an earlier ctool commit and upgrades it; each job creates its infrastructure with Terraform, runs the cluster tests over SSH and destroys the infrastructure, also after a failure
   - impl: [.github/workflows/ctool-integration-test.yml](../../../../.github/workflows/ctool-integration-test.yml)
@@ -84,9 +76,13 @@ Issue automation
 
 - `[Shared CI workflows]`
   - Reusable workflows referenced from `untillpro/ci-action` at `main`; local callers supply test options and credentials
+  - The `Validate code` job runs the workflow checks: actionlint, with ShellCheck on the `run` scripts, and zizmor on all workflows and composite actions of voedger, with the voedger configuration in `.github/actionlint.yaml` and `.github/zizmor.yml`; a finding fails `Validate code`, and then the Go tests do not start
+  - The check steps, the runner and the tool versions come from ci-action
   - impl: [.github/workflows/ci_pr.yml](../../../../.github/workflows/ci_pr.yml)
   - impl: [.github/workflows/ci.yml](../../../../.github/workflows/ci.yml)
   - impl: [.github/workflows/ci-full.yml](../../../../.github/workflows/ci-full.yml)
+  - impl: [.github/actionlint.yaml](../../../../.github/actionlint.yaml)
+  - impl: [.github/zizmor.yml](../../../../.github/zizmor.yml)
 - `[Storage test workflows]`
   - Run backend and storage tests with the race detector against ScyllaDB or DynamoDB Local services; push-triggered failures invoke issue creation
   - impl: [.github/workflows/ci_cas.yml](../../../../.github/workflows/ci_cas.yml)
@@ -110,10 +106,9 @@ Issue automation
 @NonWriter or @Writer opens or updates a Pull Request
   -> *GitHub: pull_request event
       -> [Pull request validation]: when its path filter matches
-          -> [Shared CI workflows]: short tests
+          -> [Shared CI workflows]: workflow checks, then short tests
       -> [Storage validation]: when its path filter matches
           -> [Storage test workflows]: selected backend jobs
-      -> [Workflow checks]: always
 ```
 
 ### Validating main branch changes
@@ -121,10 +116,9 @@ Issue automation
 ```text
 *GitHub: push to main
   -> [Main branch validation]: when its path filter matches
-      -> [Shared CI workflows]: short tests
+      -> [Shared CI workflows]: workflow checks, then short tests
   -> [Storage validation]: when its path filter matches
       -> [Storage test workflows]: selected backend jobs
-  -> [Workflow checks]: always
 ```
 
 ### Running full validation
@@ -132,7 +126,7 @@ Issue automation
 ```text
 *GitHub: daily schedule at 05:00 UTC or workflow_dispatch
   -> [Daily validation]
-      -> [Shared CI workflows]: full tests with race detection
+      -> [Shared CI workflows]: workflow checks, then full tests with race detection
 ```
 
 ### Running the ctool integration test
@@ -170,7 +164,6 @@ Issue automation
 - No job requests write permissions for `GITHUB_TOKEN`; every write uses a Repository Secret from the table below
 - Every job has `contents: read`, except for these differences:
   - `[Pull request validation]` and `[Storage validation]` also declare `pull-requests: read`
-  - `[Workflow checks]` declares `permissions: {}` at the top level and gives `contents: read` to the job that calls the ci-action workflow, not to each check job
   - `[Milestone updates]` declares `permissions: {}`
 - Every Component receives only the Repository Secrets in this table, and passes each one only to the step or reusable workflow that needs it
 
@@ -186,11 +179,11 @@ Issue automation
 
 ### Dependency references
 
-- Every external action is referenced by an exact version tag, and every ci-action reusable workflow or action by `main`; `[Workflow checks]` accepts these references with the `ref-pin` policy of zizmor
+- Every external action is referenced by an exact version tag, and every ci-action reusable workflow or action by `main`; the zizmor check of `[Shared CI workflows]` accepts these references with the `ref-pin` policy
 - Every local action and reusable workflow is referenced with `$/`, so that it comes from the commit of the calling workflow
 - Every downloaded tool, service image and Terraform provider has an exact version
 - Dependabot ([.github/dependabot.yml](../../../../.github/dependabot.yml)) opens weekly grouped updates for the actions of all workflows and composite actions and for the Terraform providers of `[ctool integration test]`, after a 7-day cooldown; it does not change the `main` references
-- The Terraform CLI and Go versions are updated by hand, and ci-action updates the actionlint and zizmor versions of `[Workflow checks]`
+- The Terraform CLI and Go versions are updated by hand, and ci-action updates the actionlint and zizmor versions of the workflow checks
 
 ### Repository scope
 
