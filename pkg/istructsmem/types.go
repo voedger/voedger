@@ -81,11 +81,11 @@ func (row *rowType) build() error {
 	}
 
 	if row.dyB.IsModified() {
-		bytes, err := row.dyB.ToBytes()
+		userFields, err := encodeUserFields(row.dyB)
 		if err != nil {
 			return err
 		}
-		row.dyB.Reset(utils.CopyBytes(bytes))
+		row.dyB.Reset(userFields)
 	}
 
 	return nil
@@ -150,16 +150,7 @@ func (row *rowType) containerID() (id containers.ContainerID, err error) {
 
 // Assigns from specified row
 func (row *rowType) copyFrom(src *rowType) {
-	row.clear()
-
-	row.appCfg = src.appCfg
-	row.typ = src.typ
-	row.fields = src.fields
-
-	row.id = src.id
-	row.parentID = src.parentID
-	row.container = src.container
-	row.isActive = src.isActive
+	row.copyHeaderFrom(src)
 
 	if src.dyB != nil {
 		row.dyB = dynobuffers.NewBuffer(src.dyB.Scheme)
@@ -173,15 +164,18 @@ func (row *rowType) copyFrom(src *rowType) {
 	_ = row.build()
 }
 
-// Returns true if no data except system fields
-func (row *rowType) empty() bool {
-	userFields := false
-	row.dyB.IterateFields(nil,
-		func(string, any) bool {
-			userFields = true
-			return false
-		})
-	return !userFields
+// Assigns type and system fields from specified row. User fields are cleared, dynobuffer is not allocated
+func (row *rowType) copyHeaderFrom(src *rowType) {
+	row.clear()
+
+	row.appCfg = src.appCfg
+	row.typ = src.typ
+	row.fields = src.fields
+
+	row.id = src.id
+	row.parentID = src.parentID
+	row.container = src.container
+	row.isActive = src.isActive
 }
 
 // Returns specified field definition or nil if field not found

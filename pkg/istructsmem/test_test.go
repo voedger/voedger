@@ -499,6 +499,17 @@ func (test *testEnvironment) fillTestRow(row *rowType) {
 	}
 }
 
+// Returns true if no data except system fields
+func (row *rowType) empty() bool {
+	userFields := false
+	row.dyB.IterateFields(nil,
+		func(string, any) bool {
+			userFields = true
+			return false
+		})
+	return !userFields
+}
+
 func testRowsIsEqual(t *testing.T, r1, r2 istructs.IRowReader) {
 	require := require.New(t)
 

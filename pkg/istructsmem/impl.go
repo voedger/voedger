@@ -639,17 +639,17 @@ func (recs *appRecordsType) validEvent(ev *eventType) (err error) {
 
 	for _, rec := range ev.cud.updates {
 		old := newRecord(recs.app.config)
-		exists, err := load(rec.originRec.ID(), old)
+		exists, err := load(rec.header.ID(), old)
 		if err != nil {
-			return enrichError(err, "error load updated «%v» record «%d»", rec.originRec.QName(), rec.originRec.ID())
+			return enrichError(err, "error load updated «%v» record «%d»", rec.header.QName(), rec.header.ID())
 		}
 		if !exists {
-			return ErrIDNotFound("updated «%v» record «%d»", rec.originRec.QName(), rec.originRec.ID())
+			return ErrIDNotFound("updated «%v» record «%d»", rec.header.QName(), rec.header.ID())
 		}
 
 		// check exists record has correct QName
-		if rec.originRec.QName() != old.QName() {
-			return ErrWrongType("updated «%v» record «%d» has unexpected QName value «%v»", rec.originRec.QName(), rec.originRec.ID(), old.QName())
+		if rec.header.QName() != old.QName() {
+			return ErrWrongType("updated «%v» record «%d» has unexpected QName value «%v»", rec.header.QName(), rec.header.ID(), old.QName())
 		}
 	}
 
@@ -673,42 +673,54 @@ func (recs *appRecordsType) apply2(event istructs.IPLogEvent, cb func(rec istruc
 		panic(ErrorEventNotValid("can not apply not valid event: %s:", ev.Error().ErrStr()))
 	}
 
-	records := make([]*recordType, 0)
 	batch := make([]recordBatchItemType, 0)
 
-	store := func(rec *recordType) error {
-		data := rec.storeToBytes()
-		records = append(records, rec)
-		batch = append(batch, recordBatchItemType{rec.ID(), data, rec.isNew})
+	store := func(id istructs.RecordID, data []byte, isNew bool) {
+		batch = append(batch, recordBatchItemType{id, data, isNew})
+	}
 
+	load := func(id istructs.RecordID) (*recordType, error) {
+		data := make([]byte, 0)
+		exists, err := recs.getRecord(ev.ws, id, &data)
+		if err != nil {
+			return nil, err
+		}
+		if !exists {
+			return nil, ErrIDNotFound("record «%d»", id)
+		}
+		rec := newRecord(recs.app.config)
+		if err := rec.loadFromBytes(data); err != nil {
+			rec.release()
+			return nil, err
+		}
+		return rec, nil
+	}
+
+	if err := ev.cud.applyRecs(load, store); err != nil {
+		return err
+	}
+
+	if len(batch) == 0 {
 		return nil
 	}
 
-	load := func(rec *recordType) error {
-		data := make([]byte, 0)
-		exists, err := recs.getRecord(ev.ws, rec.ID(), &data)
-		if err != nil {
-			return err
-		}
-		if !exists {
-			return ErrIDNotFound("record «%d»", rec.ID())
-		}
-		return rec.loadFromBytes(data)
+	if err := recs.putRecordsBatch(ev.ws, batch, isReapply); err != nil {
+		return err
 	}
 
-	if err = ev.cud.applyRecs(load, store); err == nil {
-		if len(records) > 0 {
-			if err = recs.putRecordsBatch(ev.ws, batch, isReapply); err == nil {
-				if cb != nil {
-					for _, rec := range records {
-						cb(rec)
-					}
-				}
+	if cb != nil {
+		// Event does not keep updated records, so cb gets records in the same way as they are read from the storage
+		for _, item := range batch {
+			rec := newRecord(recs.app.config)
+			if err := rec.loadFromBytes(item.data); err != nil {
+				// no test
+				return err
 			}
+			cb(rec)
 		}
 	}
 
-	return err
+	return nil
 }
 
 // istructs.IRecords.Get

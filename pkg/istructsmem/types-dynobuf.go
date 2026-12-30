@@ -127,7 +127,29 @@ func dynoBufGetWord(dyB *dynobuffers.Buffer, fieldName appdef.FieldName) (value 
 	return 0, false
 }
 
+// Returns a copy of dynobuffer data with all modifications applied. Dynobuffer is not changed
+func encodeUserFields(dyB *dynobuffers.Buffer) ([]byte, error) {
+	b, err := dyB.ToBytes()
+	if err != nil {
+		return nil, err
+	}
+	return utils.CopyBytes(b), nil
+}
+
 func storeRow(row *rowType, buf *bytes.Buffer) {
+	var userFields []byte
+	if row.QName() != appdef.NullQName {
+		var err error
+		if userFields, err = row.dyB.ToBytes(); err != nil {
+			// no test
+			panic(enrichError(err, row))
+		}
+	}
+	storeRowFields(row, userFields, buf)
+}
+
+// Stores row type, row system fields and specified encoded user fields. Row dynobuffer is not used
+func storeRowFields(row *rowType, userFields []byte, buf *bytes.Buffer) {
 	id, err := row.QNameID()
 	if err != nil {
 		// no test
@@ -140,14 +162,9 @@ func storeRow(row *rowType, buf *bytes.Buffer) {
 
 	storeRowSysFields(row, buf)
 
-	b, err := row.dyB.ToBytes()
-	if err != nil {
-		// no test
-		panic(enrichError(err, row))
-	}
-	length := uint32(len(b)) // nolint G115 considering int32 is enough to store the event
+	length := uint32(len(userFields)) // nolint G115 considering int32 is enough to store the event
 	utils.WriteUint32(buf, length)
-	utils.SafeWriteBuf(buf, b)
+	utils.SafeWriteBuf(buf, userFields)
 }
 
 func storeRowSysFields(row *rowType, buf *bytes.Buffer) {

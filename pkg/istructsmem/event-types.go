@@ -20,7 +20,10 @@ import (
 	"github.com/voedger/voedger/pkg/objcache"
 )
 
-type recordFunc func(rec *recordType) error
+type (
+	loadRecordFunc  func(id istructs.RecordID) (*recordType, error)
+	storeRecordFunc func(id istructs.RecordID, data []byte, isNew bool)
+)
 
 // Implements event structure
 //
@@ -393,30 +396,31 @@ func makeCUD(appCfg *AppConfigType) cudType {
 	}
 }
 
-// applyRecs call store callback func for each record
-func (cud *cudType) applyRecs(load, store recordFunc) (err error) {
+// applyRecs call store callback func for each record.
+//
+// Event can be read concurrently through the PLog cache, so built changes must not be touched here
+func (cud *cudType) applyRecs(load loadRecordFunc, store storeRecordFunc) (err error) {
 	for _, rec := range cud.creates {
-		if err := store(rec); err != nil {
-			return err
-		}
+		store(rec.ID(), rec.storeToBytes(), rec.isNew)
 	}
 
 	for _, rec := range cud.updates {
-		if rec.originRec.empty() {
+		if !rec.hasOrigin {
 			// this case reread event from PLog after restart.
 			// It is necessary to:
 			//	- load the existing record from the storage and
 			// 	- rebuild the result with changes
-			if err := load(&rec.originRec); err != nil {
+			origin, err := load(rec.changes.ID())
+			if err != nil {
 				return err
 			}
+			rec.setOrigin(origin)
+			origin.release()
 			if err := rec.build(); err != nil {
 				return err
 			}
 		}
-		if err := store(&rec.result); err != nil {
-			return err
-		}
+		store(rec.header.ID(), rec.resultToBytes(), rec.header.isNew)
 	}
 
 	return nil // all is ok
@@ -579,94 +583,164 @@ func (cud *cudType) Update(record istructs.IRecord) istructs.IRowWriter {
 	id := record.ID()
 	rec, ok := cud.updates[id]
 	if !ok {
-		r := newUpdateRec(cud.appCfg, record)
-		rec = &r
+		rec = newUpdateRecFrom(cud.appCfg, record.(*recordType))
 		cud.updates[id] = rec
 	}
 
 	return &rec.changes
 }
 
-// updateRecType is plan to update record
+// updateRecType is plan to update record.
+//
+// changes owns the only dynobuffer of the update. Except for the time build() and withResult() are running,
+// the dynobuffer contains the changes only, because changes is what CUDs() returns and what is stored in the logs.
 type updateRecType struct {
-	appCfg    *AppConfigType
-	originRec recordType
-	changes   recordType
-	result    recordType
+	changes recordType
+
+	// type and system fields of the updated record. Has no dynobuffer
+	header recordType
+
+	// false if event is loaded from log and original record is not read yet, see [cudType.applyRecs]
+	hasOrigin bool
+
+	// encoded user fields. Never modified in place, so can be read while event is used concurrently
+	originFields  []byte
+	changedFields []byte
+	resultFields  []byte
 }
 
-func newUpdateRec(appCfg *AppConfigType, rec istructs.IRecord) updateRecType {
-	upd := updateRecType{
-		appCfg:    appCfg,
-		originRec: makeRecord(appCfg),
-		changes:   makeRecord(appCfg),
-		result:    makeRecord(appCfg),
+// newUpdateRec returns empty update, original record is not set
+func newUpdateRec(appCfg *AppConfigType) *updateRecType {
+	return &updateRecType{
+		changes: makeRecord(appCfg),
+		header:  makeRecord(appCfg),
 	}
-	upd.originRec.copyFrom(rec.(*recordType))
+}
 
-	upd.changes.setQName(rec.QName())
-	upd.changes.setID(rec.ID())
+// newUpdateRecFrom returns update of specified original record
+func newUpdateRecFrom(appCfg *AppConfigType, origin *recordType) *updateRecType {
+	upd := newUpdateRec(appCfg)
 
-	upd.changes.setParent(rec.Parent())
-	upd.changes.setContainer(rec.Container())
-	if r, ok := rec.(*recordType); ok {
-		upd.changes.setActive(r.IsActive())
-	}
+	upd.changes.setQName(origin.QName())
+	upd.changes.setID(origin.ID())
+	upd.changes.setParent(origin.Parent())
+	upd.changes.setContainer(origin.Container())
+	upd.changes.setActive(origin.IsActive())
 
-	upd.result.copyFrom(&upd.originRec)
+	upd.setOrigin(origin)
 
 	return upd
 }
 
-// build builds record changes and applies them to result record. If no errors then builds result record
-func (upd *updateRecType) build() (err error) {
-	upd.result.copyFrom(&upd.originRec)
+// setOrigin takes a snapshot of the original record. If snapshot fails, then build() returns error
+func (upd *updateRecType) setOrigin(origin *recordType) {
+	upd.header.copyHeaderFrom(&origin.rowType)
+	upd.header.isNew = origin.isNew
+	upd.hasOrigin = true
 
+	if origin.QName() == appdef.NullQName {
+		return
+	}
+
+	fields, err := encodeUserFields(origin.dyB)
+	if err != nil {
+		// no test
+		upd.changes.collectError(err)
+	}
+	upd.originFields = fields
+	upd.resultFields = fields
+}
+
+// build builds record changes and applies them to the original record
+func (upd *updateRecType) build() (err error) {
 	if upd.changes.QName() == appdef.NullQName {
 		return nil
 	}
 
-	if err := upd.changes.build(); err != nil {
+	if upd.changes.err != nil {
+		return upd.changes.err
+	}
+
+	dyB := upd.changes.dyB
+	if upd.changedFields, err = encodeUserFields(dyB); err != nil {
 		return err
 	}
+	dyB.Reset(upd.changedFields)
 
-	if upd.originRec.ID() != upd.changes.ID() {
-		return ErrUnableToUpdateSystemField(upd.originRec, appdef.SystemField_ID)
+	if upd.header.ID() != upd.changes.ID() {
+		return ErrUnableToUpdateSystemField(upd.header, appdef.SystemField_ID)
 	}
-	if (upd.changes.Parent() != istructs.NullRecordID) && (upd.changes.Parent() != upd.originRec.Parent()) {
-		return ErrUnableToUpdateSystemField(upd.originRec, appdef.SystemField_ParentID)
+	if (upd.changes.Parent() != istructs.NullRecordID) && (upd.changes.Parent() != upd.header.Parent()) {
+		return ErrUnableToUpdateSystemField(upd.header, appdef.SystemField_ParentID)
 	}
-	if (upd.changes.Container() != "") && (upd.changes.Container() != upd.originRec.Container()) {
-		return ErrUnableToUpdateSystemField(upd.originRec, appdef.SystemField_Container)
-	}
-
-	if upd.changes.IsActive() != upd.originRec.IsActive() {
-		upd.result.setActive(upd.changes.IsActive())
+	if (upd.changes.Container() != "") && (upd.changes.Container() != upd.header.Container()) {
+		return ErrUnableToUpdateSystemField(upd.header, appdef.SystemField_Container)
 	}
 
-	userChanges := false
-	upd.changes.dyB.IterateFields(nil, func(name string, newData any) bool {
-		upd.result.dyB.Set(name, newData)
-		userChanges = true
+	upd.header.setActive(upd.changes.IsActive())
+
+	return upd.buildResult()
+}
+
+// buildResult applies built changes to the original user fields
+func (upd *updateRecType) buildResult() (err error) {
+	type fieldChange struct {
+		name  string
+		value any
+	}
+
+	dyB := upd.changes.dyB
+
+	// Reset() drops everything that is Set(), so changes have to be collected before switching to the original fields
+	changes := make([]fieldChange, 0, len(dyB.Scheme.Fields))
+	dyB.IterateFields(nil, func(name string, value any) bool {
+		changes = append(changes, fieldChange{name, value})
 		return true
 	})
-	for n := range upd.changes.nils {
-		upd.result.dyB.Set(n, nil)
-		userChanges = true
+	for name := range upd.changes.nils {
+		changes = append(changes, fieldChange{name, nil})
 	}
 
-	if userChanges {
-		err = upd.result.build()
+	if len(changes) == 0 {
+		upd.resultFields = upd.originFields
+		return nil
 	}
+
+	dyB.Reset(upd.originFields)
+	defer dyB.Reset(upd.changedFields)
+
+	for _, change := range changes {
+		dyB.Set(change.name, change.value)
+	}
+	upd.resultFields, err = encodeUserFields(dyB)
 
 	return err
 }
 
-// Return dynobuffers of all recs (origin, changes and result) to pool
+// withResult calls cb with the updated record. The record borrows the dynobuffer from changes, so:
+//   - the record must not be used after cb returns,
+//   - must not be called if event is available for concurrent reading
+func (upd *updateRecType) withResult(cb func(result *recordType) error) error {
+	result := upd.header
+	if dyB := upd.changes.dyB; dyB != nullDynoBuffer {
+		dyB.Reset(upd.resultFields)
+		defer dyB.Reset(upd.changedFields)
+		result.dyB = dyB
+	}
+	return cb(&result)
+}
+
+// resultToBytes returns the updated record in the storage format. Dynobuffer is not used
+func (upd *updateRecType) resultToBytes() []byte {
+	buf := new(bytes.Buffer)
+	utils.WriteByte(buf, codec_LastVersion)
+	storeRowFields(&upd.header.rowType, upd.resultFields, buf)
+	return buf.Bytes()
+}
+
+// Return dynobuffer to pool
 func (upd *updateRecType) release() {
-	upd.originRec.release()
 	upd.changes.release()
-	upd.result.release()
 }
 
 func (upd *updateRecType) String() string {

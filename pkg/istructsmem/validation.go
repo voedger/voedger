@@ -391,7 +391,9 @@ func validateEventCUDs(ev *eventType) (err error) {
 
 	for _, rec := range ev.cud.updates {
 		err = errors.Join(err,
-			validateEventCUD(ev, &rec.result))
+			rec.withResult(func(result *recordType) error {
+				return validateEventCUD(ev, result)
+			}))
 	}
 
 	return err
