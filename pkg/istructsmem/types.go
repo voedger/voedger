@@ -43,6 +43,7 @@ type rowType struct {
 	isActive         bool
 	isActiveModified bool
 	dyB              *dynobuffers.Buffer
+	userFields       []byte                   // encoded user fields which dyB is reset with, see [rowType.resetUserFields]
 	nils             map[string]appdef.IField // emptied string- and []bytes- fields, which values are not stored in dynobuffer
 	err              error
 }
@@ -81,14 +82,28 @@ func (row *rowType) build() error {
 	}
 
 	if row.dyB.IsModified() {
-		bytes, err := row.dyB.ToBytes()
+		userFields, err := encodeUserFields(row.dyB)
 		if err != nil {
 			return err
 		}
-		row.dyB.Reset(utils.CopyBytes(bytes))
+		row.resetUserFields(userFields)
 	}
 
 	return nil
+}
+
+// Loads specified encoded user fields into the dynobuffer and keeps them, so they can be read without encoding.
+//
+// The dynobuffer must be reset only with this method, otherwise userFields become stale
+func (row *rowType) resetUserFields(userFields []byte) {
+	row.dyB.Reset(userFields)
+	row.userFields = userFields
+}
+
+// Returns a copy of the encoded user fields that the row is loaded or built with.
+// Changes that are not built are not included. Only reads the row, so the row can be read concurrently
+func (row *rowType) copyBuiltUserFields() []byte {
+	return utils.CopyBytes(row.userFields)
 }
 
 // Checks is specified field is nullable (string- or []byte- type) and put value is nil or zero length.
@@ -150,16 +165,7 @@ func (row *rowType) containerID() (id containers.ContainerID, err error) {
 
 // Assigns from specified row
 func (row *rowType) copyFrom(src *rowType) {
-	row.clear()
-
-	row.appCfg = src.appCfg
-	row.typ = src.typ
-	row.fields = src.fields
-
-	row.id = src.id
-	row.parentID = src.parentID
-	row.container = src.container
-	row.isActive = src.isActive
+	row.copyHeaderFrom(src)
 
 	if src.dyB != nil {
 		row.dyB = dynobuffers.NewBuffer(src.dyB.Scheme)
@@ -173,15 +179,18 @@ func (row *rowType) copyFrom(src *rowType) {
 	_ = row.build()
 }
 
-// Returns true if no data except system fields
-func (row *rowType) empty() bool {
-	userFields := false
-	row.dyB.IterateFields(nil,
-		func(string, any) bool {
-			userFields = true
-			return false
-		})
-	return !userFields
+// Assigns type and system fields from specified row. User fields are cleared, dynobuffer is not allocated
+func (row *rowType) copyHeaderFrom(src *rowType) {
+	row.clear()
+
+	row.appCfg = src.appCfg
+	row.typ = src.typ
+	row.fields = src.fields
+
+	row.id = src.id
+	row.parentID = src.parentID
+	row.container = src.container
+	row.isActive = src.isActive
 }
 
 // Returns specified field definition or nil if field not found
@@ -241,7 +250,7 @@ func (row *rowType) maskValues() {
 
 	if row.dyB.IsModified() {
 		bytes := row.dyB.GetBytes()
-		row.dyB.Reset(utils.CopyBytes(bytes))
+		row.resetUserFields(utils.CopyBytes(bytes))
 	}
 }
 
@@ -336,6 +345,7 @@ func (row *rowType) release() {
 		row.dyB.Release()
 		row.dyB = nullDynoBuffer
 	}
+	row.userFields = nil
 }
 
 // setActive sets record IsActive activity flag
