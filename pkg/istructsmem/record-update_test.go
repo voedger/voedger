@@ -5,8 +5,12 @@
 package istructsmem
 
 import (
+	"encoding/hex"
 	"errors"
+	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
@@ -58,6 +62,31 @@ func updatedUserFields(event istructs.IPLogEvent) map[appdef.FieldName]any {
 	return values
 }
 
+// readBaseRevisionBytes returns the bytes that revision 98a0c2851, the base of the record update with one dynobuffer,
+// stores for the update of TestApplyRecordUpdate. The base revision builds the updated record from a copy of all fields
+// of the original record with github.com/untillpro/dynobuffers, so the bytes show that the stored format does not change.
+// Do not generate the bytes again with the current code
+func readBaseRevisionBytes(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("testdata", "record-update", name+".hex"))
+	require.NoError(t, err)
+	bytes, err := hex.DecodeString(strings.Join(strings.Fields(string(data)), ""))
+	require.NoError(t, err)
+	return bytes
+}
+
+// storedBytesReader returns a function that reads the bytes that the storage of the test keeps by the specified key
+func storedBytesReader(t *testing.T, test *testEnvironment) func(pKey, cCols []byte) []byte {
+	return func(pKey, cCols []byte) []byte {
+		t.Helper()
+		data := []byte{}
+		exists, err := test.Storage.Get(pKey, cCols, &data)
+		require.NoError(t, err)
+		require.True(t, exists)
+		return data
+	}
+}
+
 func TestApplyRecordUpdate(t *testing.T) {
 	update := func(doc istructs.IRowWriter) {
 		doc.PutString("string", "updated")
@@ -67,35 +96,58 @@ func TestApplyRecordUpdate(t *testing.T) {
 	}
 	changes := map[appdef.FieldName]any{"string": "updated", "int32": int32(0), "bytes": []byte{}}
 
+	baseOriginalDoc := readBaseRevisionBytes(t, "original")
+	baseEvent := readBaseRevisionBytes(t, "event") // the PLog and the WLog store the same bytes
+	baseUpdatedDoc := readBaseRevisionBytes(t, "updated")
+
 	requireDocUpdated := func(t *testing.T, test *testEnvironment) {
 		t.Helper()
-		require := require.New(t)
-		expected := test.newTestCDoc(updatedDocID)
-		update(expected)
-		require.NoError(expected.build())
-
-		actual := []byte{}
-		exists, err := test.AppStructs.Records().(*appRecordsType).getRecord(test.workspace, updatedDocID, &actual)
-		require.NoError(err)
-		require.True(exists)
-		require.Equal(expected.storeToBytes(), actual)
+		storedBytes := storedBytesReader(t, test)
+		require.Equal(t, baseUpdatedDoc, storedBytes(recordKey(test.workspace, updatedDocID)))
 	}
 
 	t.Run("event is just built", func(t *testing.T) {
+		require := require.New(t)
 		test := newTest()
-		event := putEventUpdatingDoc(t, test, test.newTestCDoc(updatedDocID), update)
+		original := test.newTestCDoc(updatedDocID)
+		require.Equal(baseOriginalDoc, original.storeToBytes())
+		event := putEventUpdatingDoc(t, test, original, update)
 		defer event.Release()
+		require.NoError(test.AppStructs.Events().PutWlog(event))
 
-		require.NoError(t, test.AppStructs.Records().Apply(event))
+		require.NoError(test.AppStructs.Records().Apply(event))
 
+		storedBytes := storedBytesReader(t, test)
+		require.Equal(baseEvent, storedBytes(PLogEventKey(test.partition, test.plogOfs)))
+		require.Equal(baseEvent, storedBytes(WLogEventKey(test.workspace, test.wlogOfs)))
 		requireDocUpdated(t, test)
-		require.Equal(t, changes, updatedUserFields(event), "event must keep changes only")
+		require.Equal(changes, updatedUserFields(event), "event must keep changes only")
 	})
 
-	t.Run("event is read from the storage on recovery", func(t *testing.T) {
+	t.Run("event is built while the original document has changes that are not built", func(t *testing.T) {
+		require := require.New(t)
+		test := newTest()
+		original := test.newTestCDoc(updatedDocID)
+		require.NoError(test.AppStructs.Records().(*appRecordsType).putRecord(test.workspace, updatedDocID, original.storeToBytes()))
+		original.PutInt64("int64", 7) // not built, so neither the storage nor the event has it
+
+		rawEvent, err := buildEventUpdatingDoc(test, original, update)
+		require.NoError(err)
+		event, err := test.AppStructs.Events().PutPlog(rawEvent, nil, NewIDGenerator())
+		require.NoError(err)
+		defer event.Release()
+
+		require.NoError(test.AppStructs.Records().Apply(event))
+
+		requireDocUpdated(t, test)
+	})
+
+	t.Run("event stored by the base revision is read from the storage on recovery", func(t *testing.T) {
 		require := require.New(t)
 		test := newTestWithPLogCacheSize(0)
-		putEventUpdatingDoc(t, test, test.newTestCDoc(updatedDocID), update).Release()
+		require.NoError(test.AppStructs.Records().(*appRecordsType).putRecord(test.workspace, updatedDocID, baseOriginalDoc))
+		pKey, cCols := PLogEventKey(test.partition, test.plogOfs)
+		require.NoError(test.Storage.Put(pKey, cCols, baseEvent))
 
 		readCount := 0
 		require.NoError(test.AppStructs.Events().ReadPLog(t.Context(), test.partition, test.plogOfs, 1,

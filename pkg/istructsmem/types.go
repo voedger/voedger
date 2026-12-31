@@ -100,13 +100,10 @@ func (row *rowType) resetUserFields(userFields []byte) {
 	row.userFields = userFields
 }
 
-// Returns a copy of the encoded user fields. Encodes the dynobuffer only if it has changes that are not built,
-// otherwise only reads the row, so the row can be read concurrently
-func (row *rowType) copyUserFields() ([]byte, error) {
-	if row.dyB.IsModified() {
-		return encodeUserFields(row.dyB)
-	}
-	return utils.CopyBytes(row.userFields), nil
+// Returns a copy of the encoded user fields that the row is loaded or built with.
+// Changes that are not built are not included. Only reads the row, so the row can be read concurrently
+func (row *rowType) copyBuiltUserFields() []byte {
+	return utils.CopyBytes(row.userFields)
 }
 
 // Checks is specified field is nullable (string- or []byte- type) and put value is nil or zero length.

@@ -634,7 +634,8 @@ func newUpdateRecFrom(appCfg *AppConfigType, origin *recordType) *updateRecType 
 	return upd
 }
 
-// setOrigin takes a snapshot of the original record. If snapshot fails, then build() returns error.
+// setOrigin takes a snapshot of the original record. Changes of the original record that are not built are not taken,
+// the same as when the original record is read from the storage on recovery.
 //
 // The original record is only read, so events that update the same record can be built concurrently
 func (upd *updateRecType) setOrigin(origin *recordType) {
@@ -646,29 +647,22 @@ func (upd *updateRecType) setOrigin(origin *recordType) {
 		return
 	}
 
-	fields, err := origin.copyUserFields()
-	if err != nil {
-		// no test
-		upd.changes.collectError(err)
-	}
+	fields := origin.copyBuiltUserFields()
 	upd.originFields = fields
 	upd.resultFields = fields
 }
 
 // build builds record changes and applies them to the original record
-func (upd *updateRecType) build() (err error) {
+func (upd *updateRecType) build() error {
 	if upd.changes.QName() == appdef.NullQName {
 		return nil
 	}
 
-	if upd.changes.err != nil {
-		return upd.changes.err
-	}
-
-	if upd.changedFields, err = encodeUserFields(upd.changes.dyB); err != nil {
+	// encodes the changes only if they are not built: changes read from the log and changes of sys.IsActive only are not encoded
+	if err := upd.changes.build(); err != nil {
 		return err
 	}
-	upd.changes.resetUserFields(upd.changedFields)
+	upd.changedFields = upd.changes.userFields
 
 	// the original record is read from the storage when the event is applied on recovery, so its type is checked here too
 	if upd.header.QName() != upd.changes.QName() {

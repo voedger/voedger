@@ -31,12 +31,12 @@ Record updates use less memory and fewer allocations, with no behavior change:
 Decisions:
 
 - Keep the type and system fields of the original record in a header record without a dynobuffer: the update checks the type and the system fields of the changes against it, applies the `sys.IsActive` change to it, and stores it with the result bytes
-- Take the snapshot of the original record from the encoded user fields that a row keeps after it is loaded or built, so the update only reads the original record and does not encode its fields again
+- Take the snapshot of the original record from the encoded user fields that a row keeps after it is loaded or built, so the update only reads the original record and does not encode its fields again; changes of the original record that are not built are not taken, the same as when the original record is read from the storage on recovery
 - Validate the updated record with a temporary record that borrows the dynobuffer of the changes, loaded with the result bytes, only for the time of the validation; validation runs while the event is built, before another reader can get the event
 - Let `Apply` change the dynobuffer of an event only when the event is loaded from the log and has no original yet: such an event belongs to its reader and is never in the PLog cache
 - Store created records and update results with one writer of the stored row format, which takes encoded user fields instead of a dynobuffer, so the stored record bytes do not change
 - Get faster dynobuffers from the `generic-array-codecs` branch of `host6/dynobuffers` with a `replace` directive in `go.mod`, and merge the change with this directive, allowed by the `gomoddirectives` linter: `Reset` of a buffer with no modified fields costs almost nothing, an update calls `Reset` several times, and the public API and the binary format of dynobuffers do not change
-- Verify the unchanged data against records built directly with the changes, and the concurrency claim with concurrent readers of the cached event under the race detector
+- Verify the unchanged data against the bytes that the base revision `98a0c2851` stores, and replay the event that the base revision stores; verify the concurrency claim with concurrent readers of the cached event under the race detector
 - Use the load test results of the issue as the performance evidence, without a new benchmark
 
 Assumptions:
@@ -67,10 +67,13 @@ References:
 ## Construction
 
 - [x] create: [istructsmem/record-update_test.go](../../../../../pkg/istructsmem/record-update_test.go)
-  - `TestApplyRecordUpdate`: the stored bytes of the updated document equal the bytes of a document built directly with the changes, and the event keeps only the changes, for an event that is just built and for an event read from the storage on recovery, without a PLog cache; on recovery, the apply fails while the stored record has another type, and the repeated apply updates the restored record
+  - `TestApplyRecordUpdate`: the stored bytes of the original document, of the event in the PLog and the WLog, and of the updated document equal the bytes that the base revision `98a0c2851` stores, and the event keeps only the changes, for an event that is just built and for the event of the base revision read from the storage on recovery, without a PLog cache; changes of the original document that are not built are not stored; on recovery, the apply fails while the stored record has another type, and the repeated apply updates the restored record
   - `TestApplyRecordUpdateWhileCachedEventIsRead`: readers of the cached event, which all start before the first apply, see only the changes while `Apply` runs again and again; the original document has no user fields, and a scheduled storage error fails the test if `Apply` reads the original from storage
   - `TestEventsUpdatingOneRecordAreBuiltConcurrently`: events that update the same record object are built concurrently, and each gets its own result
-  - helpers: `buildEventUpdatingDoc` builds the updating event, `putEventUpdatingDoc` stores the original document and puts the updating event to the PLog, `updatedUserFields` returns the user fields of the event CUD
+  - helpers: `buildEventUpdatingDoc` builds the updating event, `putEventUpdatingDoc` stores the original document and puts the updating event to the PLog, `updatedUserFields` returns the user fields of the event CUD, `readBaseRevisionBytes` reads the bytes of the base revision, `storedBytesReader` reads the bytes that the storage keeps by a key
+
+- [x] create: [istructsmem/testdata/record-update](../../../../../pkg/istructsmem/testdata/record-update)
+  - `original.hex`, `event.hex`, `updated.hex`: the bytes that the base revision `98a0c2851` stores for the update of `TestApplyRecordUpdate`
 
 - [x] update: [istructsmem/test_test.go](../../../../../pkg/istructsmem/test_test.go)
   - add: `rowType.empty()`, moved from the production code for the existing row tests
@@ -78,8 +81,8 @@ References:
 - [x] update: [istructsmem/event-types.go](../../../../../pkg/istructsmem/event-types.go)
   - update: `updateRecType` keeps `changes` with the only dynobuffer, a `header` record without a dynobuffer, the `hasOrigin` flag, and the encoded user fields `originFields`, `changedFields` and `resultFields`
   - add: `newUpdateRecFrom` for `ICUD.Update`; `newUpdateRec` returns an update without an original for events loaded from the log
-  - add: `setOrigin` takes the header and a copy of the encoded user fields of the original record, and does not change the original record
-  - update: `build` encodes the changes, checks the type and the system fields against `header` and applies `sys.IsActive`; new `buildResult` loads the original fields with `Reset`, sets the changes, encodes the result and loads the changes back
+  - add: `setOrigin` takes the header and a copy of the built user fields of the original record, and does not change the original record
+  - update: `build` builds the changes, which encodes them only if they are not built yet, checks the type and the system fields against `header` and applies `sys.IsActive`; new `buildResult` loads the original fields with `Reset`, sets the changes, encodes the result and loads the changes back
   - add: `withResult` lends the dynobuffer, loaded with the result, to a temporary record; `resultToBytes` writes the result in the storage format without a dynobuffer
   - update: `applyRecs` takes `loadRecordFunc` and `storeRecordFunc`, reads the original only when `hasOrigin` is false, reads it again on the next apply if the build fails, and stores bytes
 
@@ -103,7 +106,7 @@ References:
 
 - [x] update: [istructsmem/types.go](../../../../../pkg/istructsmem/types.go)
   - add: `rowType.userFields` keeps the encoded user fields that the dynobuffer is reset with; `resetUserFields` changes both, and `release` clears them
-  - add: `copyUserFields` returns a copy of the encoded user fields and encodes the dynobuffer only if it has changes that are not built
+  - add: `copyBuiltUserFields` returns a copy of the encoded user fields that the row is loaded or built with
   - update: `rowType.build` uses `encodeUserFields`; `rowType.build` and `maskValues` load the built user fields with `resetUserFields`
   - add: `copyHeaderFrom` copies the type and the system fields without a dynobuffer; `copyFrom` calls it
   - remove: `rowType.empty`, replaced by the `hasOrigin` flag
